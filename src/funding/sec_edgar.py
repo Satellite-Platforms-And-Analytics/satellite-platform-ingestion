@@ -212,6 +212,30 @@ DECISIONS = ("pending", "match", "claim", "refuse", "consume")
 #: Decisions `--apply` will actually ingest financial facts for.
 INGESTABLE = ("match", "claim")
 
+#: Decisions whose TAGS AND SERIES `--survey` shows. **`pending` is in
+#: it and that is the entire point of this constant.**
+#:
+#: A BUG FOUND BY TRYING TO USE THE WORKFLOW, 2026-12-21. `--survey`
+#: gated its two most informative sections -- which XBRL tags a filer
+#: reports, and what its annual series looks like -- on `INGESTABLE`,
+#: which excludes `pending`. So the tool that exists to inform a
+#: decision withheld its evidence from exactly the rows where the
+#: decision had not been made, and a `pending` row appeared in the
+#: identity table and nowhere else.
+#:
+#: That makes the documented workflow impossible: add a row as
+#: `pending`, read the survey, then decide. There was nothing to read.
+#: It is AD-109's shape turned inside out -- not a finding nothing acts
+#: on, but a tool declining to produce the finding its own refusal
+#: demands (`--apply` refuses a `pending` row on the grounds that
+#: "nobody has read the survey for it").
+#:
+#: `refuse` is still shown nowhere: a row ruled out does not need its
+#: money looked up. `consume` is still identity-only, deliberately --
+#: AD-118 -- because a consume row's revenue is not space revenue and
+#: putting its series on screen invites someone to use it.
+SURVEYABLE = ("pending", "match", "claim")
+
 SUBMISSIONS = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 CONCEPT = ("https://data.sec.gov/api/xbrl/companyconcept/"
            "CIK{cik:010d}/us-gaap/{tag}.json")
@@ -673,6 +697,8 @@ def survey(c: Client, use_cache: bool, limit: int) -> int:
             # Surveyed on purpose: what SIC the SEC gives a demand-side
             # filer is exactly the thing the consume category is for.
             flag += "   [consume: demand side, not ingested]"
+        if decision == "pending":
+            flag += "   [PENDING: decide from this survey]"
         print(f"  {tk:<8}{cik:<12}{sic:<7}{str(sub.get('name'))[:40]}{flag}")
         if shown < limit:
             facts_for[tk] = (cik, sub.get("name"))
@@ -716,8 +742,8 @@ def survey(c: Client, use_cache: bool, limit: int) -> int:
     print(f"\n  {'ticker':<8}{'metric':<10}{'preferred?':<12}"
           f"other chain tags it reports")
     for tk, _code, decision, _b in seed:
-        if decision not in INGESTABLE or not ciks.get(tk):
-            continue        # consume rows are never written as claims
+        if decision not in SURVEYABLE or not ciks.get(tk):
+            continue        # refuse: not looked up. consume: identity only
         for metric, chain in TAGS_FOR_METRIC.items():
             got = reports.get(tk, set())
             ours = "yes" if chain[0] in got else "NO"
@@ -742,8 +768,8 @@ def survey(c: Client, use_cache: bool, limit: int) -> int:
     near_here: list = []
     for tk, _code, decision, _b in seed:
         cik = ciks.get(tk)
-        if not cik or decision not in INGESTABLE or shown >= limit:
-            continue        # consume rows are never written as claims
+        if not cik or decision not in SURVEYABLE or shown >= limit:
+            continue        # refuse: not looked up. consume: identity only
         shown += 1
         print(f"\n    {tk} — CIK {cik:010d}")
         for metric in TAGS_FOR_METRIC:
@@ -915,7 +941,12 @@ def apply(c: Client, use_cache: bool, dry_run: bool) -> int:
                   "preconditions are in.")
             return 1
 
-    live = [(t, o, d_) for t, o, d_, _b in seed if d_ in ("match", "claim")]
+    # INGESTABLE, not a hand-listed pair. THIS GATE DECIDES WHAT GETS
+    # WRITTEN and it was the one place in the module still re-listing
+    # the decisions (found 2026-12-21). AD-118 added the constant
+    # precisely so a new decision could not fall through a gate, and
+    # the gate it most needed to cover was this one.
+    live = [(t, o, d_) for t, o, d_, _b in seed if d_ in INGESTABLE]
     claims_match = [(t, o) for t, o, d_ in live if d_ == "match"]
     if known is None:
         if claims_match:

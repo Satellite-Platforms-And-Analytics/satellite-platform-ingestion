@@ -618,6 +618,32 @@ def test_space_sic_codes_exist_in_the_secs_own_list() -> None:
         "reviewer can check it against the list without a lookup")
 
 
+def test_survey_shows_pending_rows_but_apply_refuses_them() -> None:
+    """The two sets exist to differ, and `pending` is where they differ.
+
+    `--apply` refuses a `pending` row on the stated grounds that nobody
+    has read the survey for it. For a year that was circular: `--survey`
+    gated its tag-coverage and series sections on INGESTABLE, which
+    excludes `pending`, so there was no survey to read. The documented
+    workflow -- add as pending, survey, decide -- could not be walked.
+
+    So: pending is SURVEYABLE and not INGESTABLE. Refuse is in neither.
+    Consume is in neither, by a different argument (AD-118): its
+    identity is shown, its money is not, because a consume row's
+    revenue is not space revenue."""
+    from src.funding.sec_edgar import (DECISIONS, INGESTABLE, SURVEYABLE)
+    assert "pending" in SURVEYABLE, (
+        "a survey that skips pending rows cannot inform the decision "
+        "apply refuses them for")
+    assert "pending" not in INGESTABLE, "pending must never be written"
+    for d in ("refuse", "consume"):
+        assert d not in SURVEYABLE and d not in INGESTABLE, d
+    assert set(INGESTABLE) < set(SURVEYABLE), (
+        "everything writable must also be surveyable")
+    for group in (INGESTABLE, SURVEYABLE):
+        assert all(d in DECISIONS for d in group), group
+
+
 def test_consume_rows_are_recorded_but_never_ingested_as_claims():
     """`consume` was added 2026-10-19 and is not a softer refusal — it
     is a different axis. The other decisions answer "is this part of
@@ -635,7 +661,20 @@ def test_consume_rows_are_recorded_but_never_ingested_as_claims():
     assert "consume" not in se.INGESTABLE
     assert set(se.INGESTABLE) == {"match", "claim"}
     src = pathlib.Path(se.__file__).read_text(encoding="utf-8")
-    # Every gate that decides whether to fetch financial facts must use
-    # INGESTABLE, not a hand-listed comparison that a fifth decision
-    # would quietly fall through (AD-109).
-    assert src.count("decision not in INGESTABLE") >= 2
+    # THE MECHANISM CHANGED ON 2026-12-21, BECAUSE THE OLD ONE PASSED
+    # WHILE THE INVARIANT IT GUARDED WAS BROKEN. It counted occurrences
+    # of "decision not in INGESTABLE" and required two. Two existed --
+    # both in survey(), which writes nothing -- while the gate that
+    # decides what actually gets WRITTEN hand-listed ("match", "claim")
+    # and was never checked by anything. A proxy that can be satisfied
+    # in the wrong function is not a guard; that is AD-105's family,
+    # and it hid the one gate AD-118 was written to cover.
+    #
+    # So state the invariant directly: the pair appears ONCE in that
+    # module, in the definition of INGESTABLE. A second occurrence is a
+    # gate re-listing the decisions instead of testing the constant.
+    assert src.count('("match", "claim")') == 1, (
+        "the decisions are re-listed somewhere instead of testing "
+        "INGESTABLE; a sixth decision would fall straight through it")
+    assert "if d_ in INGESTABLE" in src, (
+        "the gate that selects rows to write must test the constant")

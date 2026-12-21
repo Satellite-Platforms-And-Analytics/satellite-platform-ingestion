@@ -432,6 +432,26 @@ instead of 42. The value still comes from the newest filing, because a
 restatement must win; `first_said` is the earliest filing carrying that
 value, and that is what `published_date` records.
 
+**`companyfacts` carries no dimensional facts, so segment data is not in
+it.** Measured 2026-12-21 against the local dump: AeroVironment's
+`CIK0001368622.json` holds 501 us-gaap concepts and **21,402 facts, not
+one of which carries a key outside the standard set** (`start`, `end`,
+`val`, `accn`, `fy`, `fp`, `form`, `filed`, `frame`). A fact tagged with
+a `StatementBusinessSegmentsAxis` member has nowhere to put the member,
+so it is simply absent. The three concepts whose *names* mention
+segments — `NumberOfReportableSegments`,
+`RevenuesFromTransactionsWithOtherOperatingSegmentsOfSameEntity`,
+`SegmentExpenditureAdditionToLongLivedAssets` — say how many segments
+there are and what moves between them, never what each one earned.
+
+This **refutes a plan recorded on 2026-10-19**, which said the seven
+pending filers could be settled from "`companyfacts` segment tags, which
+are already local". They cannot. Segment materiality lives in the 10-K
+segment note, and the machine-readable route to it is **DERA's Financial
+Statement Data Sets**, whose `num.txt` carries a dimension column —
+quarterly ZIPs, not an API. Reading the note itself is the other route.
+Neither is the local `companyfacts` dump.
+
 ### SIC codes come from the SEC's own list, and ours were wrong
 
 EDGAR assigns every filer a code from the Division of Corporation
