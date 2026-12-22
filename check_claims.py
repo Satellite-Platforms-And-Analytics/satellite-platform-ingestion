@@ -47,6 +47,28 @@ from check_write_block import section                          # noqa: E402
 from src.db.writer import brief_db_error, db_hint, get_engine  # noqa: E402
 
 
+#: Attributes that CHANGE WITH TIME, so two sources differing on them
+#: is expected rather than contradictory.
+#:
+#: Measured 2026-12-22: of 68,248 numerically comparable pairs, every
+#: single one was an orbital element. 46,732 "disagreements" were two
+#: catalogues reading a moving object at different epochs — a decaying
+#: orbit guarantees a different perigee tomorrow, and calling that a
+#: conflict is a category error.
+#:
+#: A spacecraft's launch mass does not change. Its perigee does. Only
+#: the first kind can be contradicted.
+#:
+#: THE DEFAULT IS 'STATIC', DELIBERATELY. An attribute nobody has
+#: classified is treated as one where disagreement is real, so a new
+#: attribute arrives loud rather than silently excused.
+TIME_VARYING = frozenset({
+    "perigee_km", "apogee_km", "period_min", "inclination_deg",
+    "eccentricity", "mean_motion", "longitude_geo", "tle_epoch",
+    "status",
+})
+
+
 def _rows(conn, sql: str):
     return list(conn.execute(text(sql)))
 
@@ -132,18 +154,23 @@ def can_anything_conflict(conn) -> None:
 
 
 def disagreements(conn) -> None:
-    """The point of the whole thing."""
+    """Split by whether the attribute can change under you."""
+    total = _rows(conn, """
+        SELECT count(*) AS n FROM (
+          SELECT subject_id, attribute FROM claims
+           WHERE value_num IS NOT NULL
+           GROUP BY 1,2 HAVING count(DISTINCT source) > 1) q
+    """)[0].n
     rows = _rows(conn, """
         SELECT attribute,
                count(*) AS contested,
-               round(avg(spread_ratio)::numeric, 3) AS avg_spread,
-               max(spread_ratio) AS worst
+               round(avg(hi - lo)::numeric, 3)  AS mean_abs,
+               round(max(hi - lo)::numeric, 3)  AS worst_abs,
+               round(avg(CASE WHEN lo > 0 THEN (hi - lo) / lo END)::numeric,
+                     3)                          AS mean_ratio
           FROM (
             SELECT subject_id, attribute,
-                   min(value_num) AS lo, max(value_num) AS hi,
-                   CASE WHEN min(value_num) > 0
-                        THEN (max(value_num) - min(value_num))
-                             / min(value_num) END AS spread_ratio
+                   min(value_num) AS lo, max(value_num) AS hi
               FROM claims
              WHERE value_num IS NOT NULL
              GROUP BY 1, 2
@@ -151,24 +178,45 @@ def disagreements(conn) -> None:
                AND count(DISTINCT value_num) > 1) q
          GROUP BY 1 ORDER BY 2 DESC
     """)
-    total = _rows(conn, """
-        SELECT count(*) AS n FROM (
-          SELECT subject_id, attribute FROM claims
-           WHERE value_num IS NOT NULL
-           GROUP BY 1,2 HAVING count(DISTINCT source) > 1) q
-    """)[0].n
+    print(f"    out of {total:,} numerically comparable pairs")
     if not rows:
-        print(f"    {total:,} subject+attribute pairs were comparable, "
-              f"and every one of\n    them agrees exactly.")
+        print(f"    every one of them agrees exactly.")
         if not total:
             print("    Which is a statement about the comparison, not "
-                  "about the sources:\n    there was nothing to "
-                  "compare.")
+                  "about the sources.")
         return
-    print(f"    out of {total:,} numerically comparable pairs\n")
-    for r in rows:
-        print(f"    {r.attribute:<22} {r.contested:>7,} objects disagree"
-              f"   mean spread {r.avg_spread}   worst {r.worst}")
+
+    # BOTH an absolute and a relative figure, because neither alone is
+    # honest across these attributes. (max-min)/min reported 7x for
+    # inclinations of 0.01 and 0.08 degrees - a 0.07 degree difference
+    # on a GEO satellite, which is nothing. The same ratio on a mass is
+    # enormous. A metric that cannot be read without knowing the
+    # attribute's scale has to show the scale.
+    for kind, want in (("TIME-VARYING — a difference is expected", True),
+                       ("STATIC — a difference is a real conflict", False)):
+        subset = [r for r in rows
+                  if (r.attribute in TIME_VARYING) is want]
+        print(f"\n    {kind}")
+        if not subset:
+            print("      (none)")
+            continue
+        for r in subset:
+            print(f"      {r.attribute:<18} {r.contested:>7,} differ"
+                  f"   mean abs {r.mean_abs}"
+                  f"   worst abs {r.worst_abs}"
+                  f"   mean ratio {r.mean_ratio}")
+
+    static = [r for r in rows if r.attribute not in TIME_VARYING]
+    if not static:
+        print("\n    NOTHING STATIC IS CONTESTED, AND THAT IS NOT GOOD "
+              "NEWS.\n    Every comparable attribute is an orbital "
+              "element, which two\n    catalogues read at different "
+              "epochs and must differ on. The\n    attributes where a "
+              "disagreement would MEAN something - mass,\n    size, "
+              "who built it - still have one numeric source each.\n"
+              "    AD-127, one level deeper: not two sources, but two "
+              "sources of a\n    quantity that can actually be "
+              "contradicted.")
 
 
 def worst_examples(conn) -> None:
@@ -195,12 +243,21 @@ def worst_examples(conn) -> None:
 
 def vintage(conn) -> None:
     for r in _rows(conn, """
-        SELECT source, min(as_of_date) AS oldest, max(as_of_date) AS newest,
+        SELECT source, count(*) AS n,
+               min(as_of_date) AS oldest, max(as_of_date) AS newest,
+               count(*) FILTER (WHERE as_of_date IS NULL) AS no_asof,
                count(*) FILTER (WHERE published_date IS NULL) AS no_pub
           FROM claims GROUP BY 1 ORDER BY 1
     """):
-        print(f"    {r.source:<18} as_of {str(r.oldest)}..{str(r.newest)}"
-              f"   without a published date: {r.no_pub:,}")
+        # min() and max() IGNORE NULLs, so a source whose rows mostly
+        # carry no date reported a clean narrow range: gcat printed
+        # "2026-12-22..2026-12-22" when only its satellite_specs rows
+        # had a date at all. The count of undated rows is what makes
+        # the range readable (AD-110: a number needs its denominator).
+        print(f"    {r.source:<18} {r.n:>8,} claims   "
+              f"as_of {str(r.oldest)}..{str(r.newest)}")
+        print(f"    {'':<18} undated: {r.no_asof:>8,} as_of   "
+              f"{r.no_pub:,} published")
 
 
 def main() -> int:
