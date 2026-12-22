@@ -205,3 +205,82 @@ def test_excel_is_refused_with_the_one_step_that_fixes_it(tmp_path) -> None:
         read_table(f)
     message = str(e.value)
     assert "Tab delimited" in message or "TAB-DELIMITED" in message
+
+
+# ---------------------------------------------------------------------
+# What a figure is a figure OF (027)
+# ---------------------------------------------------------------------
+
+def test_a_range_is_not_a_measurement() -> None:
+    """UCS's dry mass carries '1,500-1,900' on two rows. The old regex
+    took the first number and stored a confident 1500, erasing the fact
+    that the source declined to be that precise. Measured against the
+    real 2023-05-01 file: dry mass goes from 766 raw values to 764
+    stored, which is exactly those two."""
+    from src.catalog.coerce import as_float
+    assert as_float("1,500-1,900") is None
+    assert as_float("1500 - 1900") is None
+    assert as_float("1,500") == 1500.0
+
+
+@pytest.mark.parametrize("raw,figure,basis", [
+    ("6,800 (EOL)", "6,800", "EOL"),
+    ("1,800 (BOL)", "1,800", "BOL"),
+    ("4.50", "4.50", None),
+    ("", None, None),
+    (None, None, None),
+    # An unmodelled word is returned, not dropped, so --survey can say a
+    # vocabulary nobody has seen has appeared (AD-115).
+    ("900 (XYZ)", "900", "XYZ"),
+])
+def test_a_stated_basis_survives_the_number(raw, figure, basis) -> None:
+    from src.catalog.coerce import split_qualifier
+    assert split_qualifier(raw) == (figure, basis)
+
+
+def test_power_keeps_its_basis_through_build() -> None:
+    """End-of-life power is lower than beginning-of-life power for the
+    same spacecraft. Storing 6800 twice from a BOL row and an EOL row
+    gives a column where some values are best case and some worst, with
+    nothing to tell them apart — AD-122, where the value survived and
+    its meaning did not."""
+    from src.catalog.seed_ucs import build, map_headers
+    headers = ["NORAD Number", "Power (watts)"]
+    mapping, _ = map_headers(headers)
+    row = build(["25544", "6,800 (EOL)"], mapping, "2023-05-01", "f.txt")
+    assert row["power_watts"] == 6800.0
+    assert row["power_watts_basis"] == "EOL"
+
+    row = build(["25544", "4.50"], mapping, "2023-05-01", "f.txt")
+    assert row["power_watts"] == 4.5
+    # 557 of 579 state nothing, and the guide does not say whether an
+    # unqualified figure is BOL or EOL. Unspecified, not assumed.
+    assert row["power_watts_basis"] is None
+
+
+def test_the_qualifier_scan_is_general_not_a_power_special_case() -> None:
+    """UCS's guide documents (BOL) on dry mass as well as on power, and
+    this module was built against a synthetic sample carrying neither.
+    The lesson is that a number column in a hand-maintained spreadsheet
+    accumulates words, so the scan covers every numeric field and
+    reports what it meets."""
+    from src.catalog.seed_ucs import map_headers, qualifier_scan, _NUMERIC
+    headers = ["NORAD Number", "Power (watts)", " Dry Mass (kg.) "]
+    mapping, _ = map_headers(headers)
+    body = [
+        ["25544", "6,800 (EOL)", "370 (BOL)"],
+        ["39084", "4.50", "2071"],
+        ["44713", "260 (EOL)", ""],
+    ]
+    found = qualifier_scan(body, mapping)
+    assert found["power_watts"] == {"EOL": 2}
+    assert found["dry_mass_kg"] == {"BOL": 1}
+    assert "power_watts" in _NUMERIC and "dry_mass_kg" in _NUMERIC
+
+
+def test_the_basis_column_reaches_the_writer() -> None:
+    """A value build() produces that _SPEC_COLUMNS does not name is
+    silently dropped at write time, which is the quietest way to lose
+    the thing 027 was added for."""
+    from src.db import writer
+    assert "power_watts_basis" in writer._SPEC_COLUMNS

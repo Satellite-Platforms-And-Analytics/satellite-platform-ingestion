@@ -1,0 +1,6 @@
+# Source security evaluations. One row per HOST.
+# Written by check_source_security.py. A row here is a record that a
+# host was evaluated on a date, not a permission to use it: the verdict
+# is never better than READ-FIRST, because terms are a human judgement.
+host	checked_on	https	tls_issuer	tls_days_left	hsts	robots	agent_allowed	ai_signals	final_host	verdict	must_read	notes
+space.oscar.wmo.int	2026-12-22	yes	DigiCert Inc	121	no	allows	yes		space.oscar.wmo.int	READ-FIRST	https://space.oscar.wmo.int/pages/disclaimer	

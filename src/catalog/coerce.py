@@ -40,11 +40,24 @@ from datetime import date, datetime
 MISSING = ("", "na", "n/a", "-", "--", "?", "unknown", "unk", "none", "null")
 
 
+#: A range written as one cell: UCS's dry mass carries '1,500-1,900'.
+#:
+#: The old regex took the first number it saw, so '1,500-1,900' became a
+#: confident 1500 with nothing recording that the source declined to be
+#: that precise. A range is a statement that the value is not known to
+#: the precision a single number implies, and storing its lower bound as
+#: though it were a measurement is the same defect as AD-122: a figure
+#: that looks deliberate and is not.
+_RANGE = re.compile(r"\d\s*(?:-|–|to)\s*\d")
+
+
 def as_float(v) -> "float | None":
     if v is None:
         return None
     s = str(v).strip().replace(",", "")
     if s.lower() in MISSING:
+        return None
+    if _RANGE.search(s):
         return None
     m = re.search(r"-?\d+(?:\.\d+)?", s)
     if not m:
@@ -119,3 +132,49 @@ def as_flag(v) -> "str | None":
         return None
     s = str(v).strip()
     return s or None
+
+
+#: Qualifiers UCS appends to a figure, documented in its User Guide.
+#:
+#: BOL and EOL are beginning and end of the planned lifetime. The guide
+#: says power "typically decreases over time", so for one satellite
+#: these are two different numbers, and 22 of the 579 populated power
+#: values state which one they are.
+QUALIFIERS = ("BOL", "EOL")
+
+
+def split_qualifier(v) -> "tuple[str | None, str | None]":
+    """
+    Separate a figure from a stated basis: '6,800 (EOL)' -> ('6,800',
+    'EOL').
+
+    WHY THIS IS NOT JUST STRIPPING THE BRACKETS
+    ===========================================
+    as_float's number regex already ignores a trailing '(EOL)', so the
+    old path stored 6800 and discarded the one word saying what 6800
+    meant. End-of-life power is lower than beginning-of-life power for
+    the same spacecraft; merging them produces a column where some rows
+    are the best case and some the worst, with nothing to tell them
+    apart. That is AD-122 exactly - the value survived and its meaning
+    did not.
+
+    Returns the basis only when UCS actually stated one. 557 of the 579
+    populated values state nothing, and the guide does not say whether
+    an unqualified figure is BOL, EOL or neither, so those come back
+    None rather than being assumed to be either.
+    """
+    if v is None:
+        return None, None
+    s = str(v).strip()
+    if not s:
+        return None, None
+    m = re.search(r"\(\s*([A-Za-z]{2,4})\s*\)\s*$", s)
+    if not m:
+        return s, None
+    word = m.group(1).upper()
+    if word not in QUALIFIERS:
+        # An unrecognised bracketed word is not silently dropped: the
+        # figure is kept and the word is returned so --survey can report
+        # a vocabulary nobody has seen before (AD-115).
+        return s[: m.start()].strip(), word
+    return s[: m.start()].strip(), word

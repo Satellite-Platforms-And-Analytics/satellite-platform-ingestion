@@ -10,6 +10,52 @@ exists because the provider is giving away something expensive.
 
 ---
 
+
+## 🔒 Standing rule — a host is evaluated before it is used
+
+**Stated 2026-12-22.** Every website this project accesses, or is about
+to access, is evaluated for security threats *before* use. This sits
+beside the two existing standing constraints — no account gets
+suspended, and no source's policy is violated — and is checked the same
+way: by a tool that leaves a record, not by remembering.
+
+    python check_source_security.py --url https://host/path --record
+
+Per host, at most four requests, it reports:
+
+| Check | Why it earned its place |
+|---|---|
+| TLS certificate: issuer, expiry, verification | A source read over a path that can be rewritten arrives wearing this platform's provenance |
+| Redirect chain, and the host it LANDS on | `agi.com/resources/satdb/` 302s to `login.agicom.net` — an auth page on another host, which a first-status check calls "live" |
+| robots.txt **for this agent and this path** | `space.skyrocket.de` allows general traffic and names `ClaudeBot`, `Claude-Web`, `anthropic-ai` with `Disallow: /`. Asking about `*` would have returned "allowed" |
+| `Content-Signal` / `ai-train` / TDM signals | A publisher's machine-readable intent that robots alone cannot express. A stated `no` is a no |
+| Policy documents on the landing page | Listed, never interpreted |
+
+**Three verdicts, and the best one is not "permitted".**
+
+| Verdict | Meaning |
+|---|---|
+| `READ-FIRST` | Nothing here says a person may skip the terms. Read them, then record the decision in the Data Source Register |
+| `BLOCKED` | The **host** answered: its robots excluded this agent, or its certificate did not verify |
+| `UNREACHABLE` | **Not a finding about the host.** Nothing reached it. Not recorded |
+
+The `UNREACHABLE` state exists because the first version did not have
+it. Run from a sandbox whose egress proxy answers *"403 host is not on
+the allow list"*, it printed **BLOCKED for planet4589.org** — a healthy
+host this project uses daily. BLOCKED reads as *"this host excludes
+us"*; the truth was *"we never got there"*. That is the same mistake
+this document already records against `watch.py`'s first version, met
+from the same kind of environment, and AD-116's rule in general: an
+unchecked thing is reported as unchecked, never as a result.
+
+`--record` refuses to file an `UNREACHABLE` row, because a registry
+entry claiming a host was evaluated when it was not is worse than no
+entry at all.
+
+**The verdict is never better than READ-FIRST by design.** Whether a
+licence permits ingestion is a human judgement, and a parser that made
+it would be the exact failure this gate exists to prevent.
+
 ## Space-Track — strictest, previously suspended
 
 **Limits (documented):** 30 requests/minute · 300 requests/hour ·
@@ -334,6 +380,58 @@ web host in exchange for re-downloading a static file.
 stays manual.
 
 ---
+
+### Downloaded and measured 2026-12-22
+
+The file is in the repository at
+`data/seed/ucs-satellite-database-2023-05-01.txt` — the **tab-delimited**
+version, named with the vintage so a future release cannot be mistaken
+for it. Committed, as this section already required.
+
+**68 columns, 7,564 rows, 7,560 with a NORAD number.** The parser reads
+by header name and `--survey` prints the mapping, so a column order
+change stops the run rather than shifting values.
+
+Fill rates, measured before anything was written:
+
+| Field | Fill | |
+|---|---|---|
+| Users, Purpose | 100.0%, 99.9% | the reason to load this source |
+| Class of Orbit | 99.9% | 026 prefers UCS for it |
+| Expected Lifetime | 72.1% | nothing else has it |
+| Launch Mass | 96.8% | GCAT has 100%, current — UCS loses the tie |
+| Detailed Purpose | 16.6% | |
+| Dry Mass | 10.1% | GCAT has 100% |
+| **Power (watts)** | **7.6%** | **578 rows. Only source, nearly empty** |
+
+**Two parsing rules this file forced, both recorded so they are not
+re-derived:**
+
+- A power figure may be written `6,800 (EOL)` or `1,800 (BOL)` —
+  end or beginning of planned life. The guide says power "typically
+  decreases over time", so for one spacecraft these are different
+  numbers. 22 of 578 state a basis; migration 027 stores it in
+  `power_watts_basis`, and the 556 that state nothing stay NULL rather
+  than being assumed to be either.
+- Dry mass carries ranges such as `1,500-1,900`. A range is a statement
+  that the value is not known to the precision one number implies, so
+  it is read as unknown. Two rows are affected: 766 raw values become
+  764 stored.
+
+`--survey` scans **every** numeric field for bracketed words and reports
+what it finds, rather than special-casing the two known ones. The guide
+documents `(BOL)` on dry mass as well as power, and this parser was
+built against a synthetic sample that had neither.
+
+**The guide's own eight external sources were read on the same day and
+none of them fills a gap this platform has.** Recorded in the vault's
+Data Source Register with per-source verdicts; two are notable here
+because they constrain access rather than merely disappointing:
+`oosa.unvienna.org/SORegister/` cannot be fetched at all (its robots.txt
+is unreachable, so automated access fails permanently), and `zarya.info`
+states "Reproduction in whole or in part without permission is
+prohibited" — so it is off-limits without asking.
+
 
 ## Copernicus / NASA Earthdata / USGS — imagery
 

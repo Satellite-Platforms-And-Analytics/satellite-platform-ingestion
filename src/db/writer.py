@@ -713,6 +713,9 @@ _SPEC_COLUMNS = (
     "contractor_code",
     "users", "purpose", "detailed_purpose",
     "launch_mass_kg", "dry_mass_kg", "tot_mass_kg", "power_watts",
+    # 027. UCS states BOL or EOL on 22 of its 579 power figures;
+    # for one spacecraft those are different numbers.
+    "power_watts_basis",
     "expected_lifetime_yr",
     "length_m", "diameter_m", "span_m", "shape", "bus", "motor",
     # GCAT's quality flags, raw and per field. '?' is the one value its

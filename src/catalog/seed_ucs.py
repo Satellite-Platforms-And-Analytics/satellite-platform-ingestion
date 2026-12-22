@@ -58,7 +58,8 @@ from src.env import bootstrap
 bootstrap()
 
 from src.catalog.coerce import (as_date, as_float,             # noqa: E402
-                               as_int, as_text)               # noqa: E402
+                               as_int, as_text,                # noqa: E402
+                               split_qualifier)                # noqa: E402
 from src.db.writer import (brief_db_error, db_hint,            # noqa: E402
                            get_engine,                         # noqa: E402
                            upsert_satellite_specs)            # noqa: E402
@@ -200,6 +201,7 @@ def build(rec: list, m: "dict[str, int]", as_of: str,
     norad = as_int(cell("norad_id"))
     if norad is None:
         return None
+    power_raw, power_basis = split_qualifier(cell("power_watts"))
     return {
         "norad_id": norad,
         "cospar_id": as_text(cell("cospar_id")),
@@ -213,7 +215,9 @@ def build(rec: list, m: "dict[str, int]", as_of: str,
         "detailed_purpose": as_text(cell("detailed_purpose")),
         "launch_mass_kg": as_float(cell("launch_mass_kg")),
         "dry_mass_kg": as_float(cell("dry_mass_kg")),
-        "power_watts": as_float(cell("power_watts")),
+        # The figure and what it is a figure OF, kept together (027).
+        "power_watts": as_float(power_raw),
+        "power_watts_basis": power_basis,
         "expected_lifetime_yr": as_float(cell("expected_lifetime_yr")),
         "launch_date": as_date(cell("launch_date")),
         "launch_site": as_text(cell("launch_site")),
@@ -226,13 +230,61 @@ def build(rec: list, m: "dict[str, int]", as_of: str,
     }
 
 
+#: Fields read as numbers, and therefore fields where a bracketed word
+#: would be silently discarded by as_float.
+_NUMERIC = ("launch_mass_kg", "dry_mass_kg", "power_watts",
+            "expected_lifetime_yr")
+
+
+def qualifier_scan(body: list, mapping: dict) -> dict:
+    """
+    Every bracketed word appended to a numeric field, counted.
+
+    Written general rather than as a power special case. UCS's guide
+    documents (BOL) and (EOL) on power AND on dry mass, this file was
+    built against a synthetic sample that had neither, and the real
+    2023-05-01 file turned out to carry 22 of them. The lesson is not
+    "handle BOL" - it is that a number column in a hand-maintained
+    spreadsheet accumulates words, and the parser should report the
+    ones it meets instead of quietly dropping them (AD-115).
+    """
+    import re as _re
+    found: dict = {}
+    for field in _NUMERIC:
+        i = mapping.get(field)
+        if i is None:
+            continue
+        for rec in body:
+            if i >= len(rec):
+                continue
+            raw = str(rec[i]).strip()
+            m = _re.search(r"\(\s*([^)]{1,12})\s*\)\s*$", raw)
+            if m:
+                key = m.group(1).strip().upper()
+                found.setdefault(field, {})
+                found[field][key] = found[field].get(key, 0) + 1
+    return found
+
+
 def report_mapping(headers, mapping, unmapped) -> int:
+    # Named columns one per line, unnamed ones counted.
+    #
+    # The real 2023-05-01 file has 68 columns, of which 28 are blank
+    # trailing headers and 7 are all called "Source". Printing one line
+    # each produced 28 lines reading "(not used)" against nothing,
+    # which buries the mapping it exists to show. A reader needs to
+    # know unnamed columns were SEEN and skipped, which is a count, not
+    # 28 lines.
+    named = [h for h in headers if str(h).strip()]
+    blank = len(headers) - len(named)
     print(f"\n  HEADERS IN THE FILE ({len(headers)})")
-    for h in headers:
+    for h in named:
         field = next((f for f, i in mapping.items()
                       if i < len(headers) and headers[i] == h), None)
         mark = f"-> {field}" if field else "   (not used)"
         print(f"    {str(h)[:48]:<50}{mark}")
+    if blank:
+        print(f"    ({blank} unnamed trailing column(s), skipped)")
 
     missing_req = [f for f in REQUIRED if f not in mapping]
     have_one = [f for f in NEEDED_ONE_OF if f in mapping]
@@ -332,6 +384,20 @@ def run(args) -> int:
         pct = (100.0 * n / len(rows)) if rows else 0.0
         flag = "" if pct >= 50 else "   <-- sparse"
         print(f"    {field:<22}{n:>6} / {len(rows)}  {pct:5.1f}%{flag}")
+
+    quals = qualifier_scan(body, mapping)
+    if quals:
+        print("\n  BRACKETED QUALIFIERS ON NUMERIC FIELDS")
+        print("    UCS appends a word to a figure to say what the "
+              "figure is OF.\n    Only power_watts_basis has a column "
+              "(027); the rest are reported\n    here so a meaning "
+              "nobody has modelled cannot be dropped in silence.")
+        for field, counts in sorted(quals.items()):
+            shown = ", ".join(f"{k} x{v:,}"
+                              for k, v in sorted(counts.items(),
+                                                 key=lambda kv: -kv[1]))
+            mark = "" if field == "power_watts" else "   <-- NOT STORED"
+            print(f"    {field:<22} {shown}{mark}")
 
     if args.survey:
         print("\n  Nothing was written. Re-run with --dry-run to match "
