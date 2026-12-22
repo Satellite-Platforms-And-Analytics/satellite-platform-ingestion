@@ -645,11 +645,61 @@ def verify() -> int:
             "SELECT subject_label, metric, low, high, spread_ratio "
             "FROM cost_claim_conflicts ORDER BY spread DESC LIMIT 10")).all()
         if not rows:
-            print("    none — expected with ONE source. A conflict needs "
-                  "two sources disagreeing,\n    so this stays empty until "
-                  "SEC EDGAR lands. Empty here is the view working,\n"
-                  "    not the view untested: the agreement case is what "
-                  "tests/test_cost_claims.py\n    asserts must NOT fire.")
+            # MEASURE WHY IT IS EMPTY, DO NOT NARRATE IT.
+            #
+            # Until 2026-12-21 this printed "expected with ONE source ...
+            # stays empty until SEC EDGAR lands". EDGAR landed that day -
+            # 470 rows - and the sentence went on explaining the empty
+            # view with a reason that had stopped being true twenty
+            # minutes earlier. An absent result narrated with an
+            # unestablished cause is the family this project keeps
+            # meeting (AD-113, AD-116); a hardcoded explanation is
+            # the version that cannot even notice it has expired.
+            #
+            # So the tool asks the table instead. A conflict needs two
+            # sources on the SAME (subject_id, metric); that is a query,
+            # and its answer is the explanation.
+            pairs = conn.execute(text("""
+                SELECT metric, count(DISTINCT source) AS sources,
+                       count(*) AS rows
+                  FROM cost_claims GROUP BY metric ORDER BY metric
+            """)).all()
+            shared = conn.execute(text("""
+                SELECT count(*) FROM (
+                    SELECT subject_id, metric
+                      FROM cost_claims
+                     GROUP BY subject_id, metric
+                    HAVING count(DISTINCT source) > 1) q
+            """)).scalar_one()
+            srcs = conn.execute(text(
+                "SELECT count(DISTINCT source) FROM cost_claims"
+            )).scalar_one()
+            print(f"    none. {srcs} source(s) in the table, and "
+                  f"{shared} subject+metric key(s) carry more than one.")
+            for r in pairs:
+                print(f"      {r.metric:<22}{r.sources} source(s), "
+                      f"{r.rows} rows")
+            if srcs > 1 and not shared:
+                print("    SO THE VIEW CANNOT FIRE FROM THESE SOURCES, and "
+                      "that is structural, not\n    a gap: no metric is "
+                      "written by more than one of them. EDGAR writes "
+                      "revenue\n    and rd_spend; USAspending writes "
+                      "contract_obligated. Those measure different\n"
+                      "    quantities - what a company earned versus what "
+                      "one government obligated to\n    it - and two "
+                      "different quantities SHOULD NOT disagree. They are "
+                      "complementary,\n    not contradictory.")
+                print("    The module docstring's claim that EDGAR is "
+                      "\"the source that makes that view\n    capable of "
+                      "firing\" was right about the mechanism and wrong "
+                      "about the pair.\n    Firing it needs two sources "
+                      "reporting ONE metric for ONE subject - a second\n"
+                      "    revenue source, or EDGAR beside a filing-derived "
+                      "revenue from elsewhere.")
+            else:
+                print("    Empty here is the view working, not the view "
+                      "untested: the agreement case\n    is what "
+                      "tests/test_cost_claims.py asserts must NOT fire.")
         for r in rows:
             print(f"    {str(r.subject_label)[:40]:<42}{r.metric:<20}"
                   f"{r.low} .. {r.high}  x{r.spread_ratio}")

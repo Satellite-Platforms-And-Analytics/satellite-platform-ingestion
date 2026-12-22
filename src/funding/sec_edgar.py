@@ -4,11 +4,35 @@ SEC EDGAR company facts -> `cost_claims`.
     python -m src.funding.sec_edgar --survey
     python -m src.funding.sec_edgar --apply
 
-Second money source. The first one, USAspending, cannot populate
-`cost_claim_conflicts` by itself: a conflict needs two sources naming
-the same subject with different values, and one source has nothing to
-disagree with. This is the source that makes that view capable of
-firing.
+Second money source.
+
+THE STATED REASON FOR BUILDING IT WAS WRONG. CORRECTED 2026-12-21.
+-----------------------------------------------------------------
+This file opened, from October until the day it first wrote, with:
+"USAspending cannot populate `cost_claim_conflicts` by itself: a
+conflict needs two sources naming the same subject with different
+values, and one source has nothing to disagree with. This is the source
+that makes that view capable of firing."
+
+Right about the mechanism, wrong about the pair. The write landed - 470
+rows across 29 filers - and `cost_claim_conflicts` stayed empty, because
+**no metric is written by both sources.** EDGAR writes `revenue` and
+`rd_spend`; USAspending writes `contract_obligated`. What a company
+earned and what one government obligated to it are different
+quantities, and **two different quantities should not disagree**. They
+are complementary, not contradictory, and no amount of data from either
+will make them conflict.
+
+So the view still has nothing to fire on. Firing it needs two sources
+reporting ONE metric for ONE subject: a second revenue source beside
+this one, not merely a second source. `--verify` now measures that
+rather than asserting it - it counts how many subject+metric keys carry
+more than one source, and says so.
+
+WHAT THIS SOURCE IS ACTUALLY FOR, which never depended on the above:
+the 29 filers it covers are the money side of the space industry's
+public companies, with a real `as_of_date`, a real `published_date` and
+a `source_url` naming the exact concept each number came from.
 
 WHY THIS SOURCE IS EASIER THAN THE LAST ONE
 ===========================================
