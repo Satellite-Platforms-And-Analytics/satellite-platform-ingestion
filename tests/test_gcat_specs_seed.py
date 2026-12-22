@@ -260,3 +260,55 @@ def test_payload_is_decided_by_gcat_type_not_by_guesswork() -> None:
     assert kinds == [True, False, False]
     from src.db import writer
     assert "payload" not in writer._SPEC_COLUMNS
+
+
+def test_manufacturer_becomes_a_company_name_not_a_code() -> None:
+    """GCAT writes 'SPXS'. The chart was asked for tags with company
+    names, and 'SPXS' is not one. The raw code stays in
+    contractor_code for traceability to the source."""
+    orgs = {"SPXS": "SpaceX", "NROC": "National Reconnaissance Office"}
+    rec = dict(zip(HEADER, _row(Satcat="44713", Manufacturer="SPXS",
+                                Mass="260").split("\t")))
+    row = g.build(rec, as_date("2026-12-22"), orgs)
+    assert row["contractor_code"] == "SPXS"
+    assert row["contractor"] == "SpaceX"
+
+    # A joint code resolves to its lead owner, per seed_gcat's rule,
+    # and the raw compound is still recoverable from contractor_code.
+    rec = dict(zip(HEADER, _row(Satcat="1", Manufacturer="NROC/CIA",
+                                Mass="500").split("\t")))
+    row = g.build(rec, as_date("2026-12-22"), orgs)
+    assert row["contractor_code"] == "NROC/CIA"
+    assert row["contractor"] == "National Reconnaissance Office"
+
+
+def test_without_orgs_the_name_is_absent_rather_than_a_code() -> None:
+    """A code sitting in a column called `contractor` would be read as a
+    company name by everything downstream. Absent is honest."""
+    rec = dict(zip(HEADER, _row(Satcat="44713", Manufacturer="SPXS",
+                                Mass="260").split("\t")))
+    row = g.build(rec, as_date("2026-12-22"), None)
+    assert row["contractor_code"] == "SPXS"
+    assert row["contractor"] is None
+
+
+def test_a_repeated_norad_id_is_dropped_and_counted(
+        tmp_path, capsys, monkeypatch) -> None:
+    """seed_gcat.py warns in capitals that GCAT's key is JCAT, not
+    Satcat, and that repeats silently corrupted rows there. Measured on
+    satcat.tsv: 69,438 ids, 69,438 distinct, no collisions. The guard
+    stays because the measurement is about one day's file and the cost
+    of being wrong is silent corruption under a composite key."""
+    monkeypatch.setattr(g, "get_engine",
+                        lambda: (_ for _ in ()).throw(
+                            AssertionError("survey hit the database")))
+    f = tmp_path / "satcat.tsv"
+    f.write_text(_file([
+        _row(Satcat="25544", Type="P", Mass="419725", Span="109.0"),
+        _row(Satcat="25544", Type="P", Mass="370000", Span="108.0"),
+    ]), encoding="utf-8")
+    rc = g.main(["--survey", "--file", str(f)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "1 with a NORAD number" in out
+    assert "already seen, dropped" in out

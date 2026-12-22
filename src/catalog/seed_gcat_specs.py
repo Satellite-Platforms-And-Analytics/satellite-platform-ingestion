@@ -75,6 +75,8 @@ bootstrap()
 from src.catalog.coerce import (as_date, as_flag,               # noqa: E402
                                 as_float, as_int, as_text)      # noqa: E402
 from src.catalog.seed_satcat import fetch_decision              # noqa: E402
+from src.catalog.seed_gcat import (load_org_names,            # noqa: E402
+                                   resolve_owner)             # noqa: E402
 from src.db.writer import (brief_db_error, db_hint,              # noqa: E402
                            get_engine,                           # noqa: E402
                            upsert_satellite_specs)              # noqa: E402
@@ -87,6 +89,13 @@ REPO = Path(__file__).resolve().parent.parent.parent
 SATCAT_URL = "https://planet4589.org/space/gcat/tsv/cat/satcat.tsv"
 
 CACHE = REPO / "data" / "cache" / "gcat" / "satcat.tsv"
+
+#: GCAT's Manufacturer is an OrgCode, not a company name, and the user
+#: asked for tags carrying company names. orgs.tsv is the same table
+#: seed_gcat.py already resolves Owner codes through - a hand-downloaded
+#: GCAT seed file, documented in data/seed/README.md - so the resolution
+#: is reused rather than reimplemented.
+ORGS = REPO / "data" / "seed" / "orgs.tsv"
 
 #: The rate claim is one this code actually enforces, via
 #: fetch_decision - a claim worth making only where it is true
@@ -135,7 +144,7 @@ FLAG_COLUMNS = ("launch_mass_flag", "dry_mass_flag", "tot_mass_flag",
 #: of. Anything here at low coverage is an axis that will look populated
 #: and be mostly empty, which is how rcs_size wasted a week.
 COVERAGE = ("launch_mass_kg", "dry_mass_kg", "span_m", "diameter_m",
-            "length_m", "contractor_code", "bus", "shape")
+            "length_m", "contractor_code", "contractor", "bus", "shape")
 
 
 def fetch(force: bool, allow_network: bool) -> str:
@@ -290,7 +299,8 @@ def check_headers(header: "list[str]") -> int:
     return 0
 
 
-def build(rec: dict, as_of: date) -> "dict | None":
+def build(rec: dict, as_of: date,
+          orgs: "dict | None" = None) -> "dict | None":
     norad = as_int(rec.get("Satcat"))
     if norad is None:
         return None
@@ -311,6 +321,29 @@ def build(rec: dict, as_of: date) -> "dict | None":
             row[col] = as_float(raw)
         else:
             row[col] = as_text(raw)
+
+    # MANUFACTURER -> A NAME SOMEONE WOULD RECOGNISE.
+    #
+    # GCAT writes 'SPXS', not 'SpaceX'. check_specs_coverage.py on
+    # 2026-12-22 reported "... and a builder to tag it: 0" against
+    # 16,049 written rows, because FIELDS put Manufacturer in
+    # contractor_code and NOTHING ever wrote contractor - so the
+    # resolved view faithfully resolved a column no seeder filled. The
+    # apply had reported contractor_code at 100.0% and was telling the
+    # truth about the wrong column.
+    #
+    # UNLIKE seed_gcat.py, contractor_code here keeps the RAW GCAT
+    # string rather than the resolved code. That module's column is a
+    # declared foreign key to organizations(code), where storing a
+    # compound like 'NROC/CIA' would give a key joining to nothing. 024
+    # declares no such key on this column, so its job is traceability to
+    # the source, and the resolved name goes beside it in contractor.
+    code = row.get("contractor_code")
+    if orgs:
+        _resolved, name, _how = resolve_owner(code, orgs)
+        row["contractor"] = name
+    else:
+        row["contractor"] = None
     return row
 
 
@@ -401,6 +434,9 @@ def main(argv=None) -> int:
                       help="Match against the catalogue without writing")
     mode.add_argument("--apply", action="store_true")
     ap.add_argument("--file", help="A satcat.tsv downloaded by hand")
+    ap.add_argument("--orgs", default=str(ORGS),
+                    help="GCAT orgs.tsv, for turning Manufacturer codes "
+                         "into company names (default data/seed/orgs.tsv)")
     ap.add_argument("--no-fetch", action="store_true",
                     help="Never touch the network. Uses the cache, or "
                          "refuses.")
@@ -452,12 +488,46 @@ def run(args) -> int:
               "from an undated snapshot.")
         return 1
 
+    orgs_path = Path(args.orgs)
+    orgs = {}
+    if orgs_path.is_file():
+        orgs = load_org_names(orgs_path)
+        print(f"\n  orgs   : {len(orgs):,} GCAT codes with a name "
+              f"({orgs_path.name})")
+    else:
+        print(f"\n  orgs   : {orgs_path} NOT FOUND -- builder tags will "
+              f"be codes\n           only, not company names. Download "
+              f"orgs.tsv per data/seed/README.md.")
+
     rows, payload, no_norad = [], [], 0
+    seen = set()
+    duplicate = 0
     for rec in body:
-        r = build(rec, vintage)
+        r = build(rec, vintage, orgs)
         if r is None:
             no_norad += 1
             continue
+        # ONE ROW PER NORAD ID, ASSERTED RATHER THAN HOPED.
+        #
+        # seed_gcat.py carries a warning in capitals that NORAD ids are
+        # NOT unique in GCAT - its key is JCAT - and that 1,944
+        # catalogue numbers carry more than one record, which silently
+        # corrupted rows until it was found. satellite_specs is keyed
+        # (norad_id, data_source), so a repeat would either abort the
+        # statement ("cannot affect row a second time") or, chunked,
+        # keep whichever landed last.
+        #
+        # Measured against satcat.tsv on 2026-12-22: 69,438 rows with a
+        # NORAD id, 69,438 DISTINCT - no collisions at all. That warning
+        # is about currentcat.tsv, the derived view, which expands
+        # attached objects. The guard stays anyway, because the measured
+        # fact is about today's file and the cost of being wrong is
+        # silent row corruption.
+        if r["norad_id"] in seen:
+            duplicate += 1
+            continue
+        seen.add(r["norad_id"])
+
         rows.append(r)
         # GCAT's Type codes a payload as 'P...' and stages, debris and
         # components as R/D/C. Not stored - satellite_specs has no
@@ -468,6 +538,9 @@ def run(args) -> int:
 
     print(f"\n  rows     : {len(rows):,} with a NORAD number "
           f"({no_norad:,} without)")
+    if duplicate:
+        print(f"             {duplicate:,} later record(s) for a NORAD id "
+              f"already seen, dropped")
     zero_mass = sum(1 for rec in body
                     if str(rec.get("Mass", "")).strip()
                     in ("0", "0.0"))

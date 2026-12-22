@@ -385,3 +385,95 @@ def test_every_gcat_and_ucs_field_has_somewhere_to_land():
     }
     missing = needed - set(writer._SPEC_COLUMNS)
     assert not missing, f"_SPEC_COLUMNS is missing {sorted(missing)}"
+
+
+#: A per-field resolution in satellite_specs_resolved, with the
+#: delimiter that follows it - which is what says whether this source is
+#: the preferred one or a fallback.
+#:
+#:    coalesce(max(c) FILTER (... 'gcat'),     -> ','  first arm, PREFERRED
+#:             max(c) FILTER (... 'ucs'))      -> ')'  later arm, fallback
+#:    max(c) FILTER (... 'gcat') AS c,         -> 'AS' sole source
+#:
+#: The distinction is the whole test. A fallback arm naming a source
+#: that writes nothing is harmless - the coalesce falls through. A
+#: PREFERRED or SOLE arm naming a source that writes nothing resolves to
+#: NULL and reads downstream as "that source does not have this".
+_RESOLVED = re.compile(
+    r"max\(\s*([a-z_][a-z0-9_]*)\s*\)\s*FILTER\s*\(\s*WHERE\s+"
+    r"data_source\s*=\s*'(gcat|ucs)'\s*\)\s*(,|\)|AS)", re.I | re.S)
+
+#: Columns the view names GCAT as preferred source for, which the GCAT
+#: seeder cannot supply. NOT a silencer: each is asserted to be a real
+#: column, and the reason is recorded here rather than in a commit nobody
+#: will read.
+#:
+#: orbit_class - GCAT's OpOrbit is geometry (LEO/S, LLEO/I, GEO/ID) and
+#: seed_gcat.py maps it to orbit_type deliberately, because SATCAT's
+#: ORBIT_TYPE is a disposition and not geometry. Deriving a CLASS from
+#: it means deciding whether 'LLEO' is 'LEO', which is a mapping nobody
+#: has written down, so inventing one here would be AD-115. UCS carries
+#: "Class of Orbit" explicitly and is the real source. 025's preference
+#: order for this one column is therefore wrong and should be flipped by
+#: a later migration - recorded, not silently tolerated.
+GCAT_CANNOT_SUPPLY = {"orbit_class"}
+
+
+def test_every_column_the_view_resolves_from_gcat_is_actually_written():
+    """
+    satellite_specs_resolved resolves a set of columns "from gcat". If a
+    seeder never writes one of them, the view resolves it faithfully to
+    NULL and every consumer reads an empty column as "GCAT does not have
+    this".
+
+    That is not hypothetical. On 2026-12-22, --apply reported
+    contractor_code at 100.0% coverage and check_specs_coverage.py
+    reported "... and a builder to tag it: 0" over the same 16,049 rows:
+    FIELDS put GCAT's Manufacturer into contractor_code and NOTHING
+    wrote contractor, so the view was correct and the answer was empty.
+    The apply was telling the truth about the wrong column.
+
+    Scoped to the repository rather than to that column, per AD-128, so
+    it fires for the next one too.
+    """
+    _require_schema()
+    relied_on = set()
+    for path in _migration_files():
+        for col, src, delim in _RESOLVED.findall(
+                path.read_text(encoding="utf-8")):
+            if src.lower() == "gcat" and delim.strip().upper() in (",", "AS"):
+                relied_on.add(col)
+    assert relied_on, "no gcat-preferred columns found - did the view move?"
+
+    from src.catalog import seed_gcat_specs as g
+    # Written straight from a GCAT column, plus the ones build() derives
+    # or stamps itself.
+    written = set(g.FIELDS.values()) | {
+        "contractor",      # resolved from Manufacturer via orgs.tsv
+        "data_source", "as_of_date", "source_file",
+    }
+    orphans = sorted(relied_on - written - GCAT_CANNOT_SUPPLY)
+    assert not orphans, (
+        f"satellite_specs_resolved prefers gcat for {orphans} but the "
+        f"gcat seeder writes nothing into them")
+
+    # The exception list cannot hide a typo or a column that no longer
+    # exists: every name in it has to be real, and has to still be one
+    # the view actually prefers gcat for.
+    real = set(_table_columns("satellite_specs"))
+    assert GCAT_CANNOT_SUPPLY <= real, (
+        f"GCAT_CANNOT_SUPPLY names non-columns: "
+        f"{sorted(GCAT_CANNOT_SUPPLY - real)}")
+    assert GCAT_CANNOT_SUPPLY <= relied_on, (
+        f"GCAT_CANNOT_SUPPLY is stale - the view no longer prefers gcat "
+        f"for {sorted(GCAT_CANNOT_SUPPLY - relied_on)}, so remove it")
+
+
+def test_coverage_report_names_the_columns_the_chart_tags_with():
+    """contractor dropped out of the coverage report once and the 0 went
+    unnoticed for a full apply. It is the column the chart's tags come
+    from, so its absence from the report is itself the defect."""
+    from src.catalog import seed_gcat_specs as g
+    for col in ("launch_mass_kg", "span_m", "contractor",
+                "contractor_code"):
+        assert col in g.COVERAGE, f"{col} is not reported by --survey"
