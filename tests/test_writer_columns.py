@@ -495,3 +495,116 @@ def test_coverage_report_names_the_columns_the_chart_tags_with():
     for col in ("launch_mass_kg", "span_m", "contractor",
                 "contractor_code"):
         assert col in g.COVERAGE, f"{col} is not reported by --survey"
+
+
+# ---------------------------------------------------------------------
+# The claim contract (028)
+# ---------------------------------------------------------------------
+
+#: Every table that records what a SOURCE SAYS about a subject.
+#:
+#: Adding a claim table means adding it here. That is not a loophole:
+#: the discovery test below fails if a table carries contract columns
+#: and is missing from this list, so a new claim table cannot comply
+#: halfway and go unnoticed.
+CLAIM_TABLES = ("cost_claims", "satellite_attribution", "satellite_specs")
+
+#: The contract, taken from cost_claims (021) rather than invented.
+#: 028's header argues each one.
+CONTRACT_COLUMNS = ("as_of_date", "published_date", "method",
+                    "derivation_basis", "source_url", "confidence_basis")
+
+_CHECK = re.compile(
+    r"ALTER\s+TABLE\s+(\w+)\s+ADD\s+CONSTRAINT\s+(\w+)\s+CHECK\s*\((.*?)\);",
+    re.I | re.S)
+
+
+def _checks(table: str) -> dict:
+    """Every CHECK constraint on a table, by name, across migrations."""
+    _require_schema()
+    out = {}
+    for path in _migration_files():
+        for t, name, body in _CHECK.findall(
+                path.read_text(encoding="utf-8")):
+            if t.lower() == table.lower():
+                out[name.lower()] = " ".join(body.split())
+    return out
+
+
+@pytest.mark.parametrize("table", CLAIM_TABLES)
+def test_every_claim_table_carries_the_contract(table):
+    """
+    One claim model across three typed homes.
+
+    By 2026-12-22 this platform had three places where a source says
+    something, built months apart: cost_claims (the fullest),
+    satellite_attribution, and satellite_specs — the newest and the
+    thinnest, because it was built in an afternoon to get a chart
+    working.
+
+    The stated plan is one database fed by news, company, technology
+    and government sources with the truth of each assessable. That
+    cannot rest on three models that disagree about what a claim is,
+    and a comment saying so would not survive the fourth table.
+    """
+    cols = set(_table_columns(table))
+    missing = [c for c in CONTRACT_COLUMNS if c not in cols]
+    # satellite_attribution keeps `source_confidence`, not renamed to
+    # `confidence`: renaming it would break writer.py's
+    # _ATTRIBUTION_COLUMNS and seed_gcat in the same commit as a schema
+    # change, which is a bad trade for a tidier name.
+    has_conf = "confidence" in cols or "source_confidence" in cols
+    assert not missing, f"{table} is missing contract columns: {missing}"
+    assert has_conf, f"{table} records no confidence at all"
+
+
+@pytest.mark.parametrize("table", CLAIM_TABLES)
+def test_every_claim_table_enforces_the_two_rules(table):
+    """
+    The rules are enforced by the DATABASE, not by whichever importer
+    remembered them.
+
+    An inference without a basis is an assertion wearing a method name.
+    A confidence score without a basis is a number pretending to be a
+    judgement (AD-052). Both are rejected at write time, which is the
+    only place a rule survives contact with a seeder written in a
+    hurry.
+    """
+    checks = _checks(table)
+    blob = " ".join(checks.values()).lower()
+    assert "derivation_basis" in blob, (
+        f"{table} does not require a basis for a derived or inferred "
+        f"claim")
+    assert "'inferred'" in blob, (
+        f"{table} has no method vocabulary constraint")
+    assert "confidence" in blob and "_basis" in blob, (
+        f"{table} lets a confidence score exist without a basis")
+
+
+def test_no_claim_table_hides_outside_the_list():
+    """
+    Forward-detecting, and the reason CLAIM_TABLES is not a loophole.
+
+    A new table that carries `derivation_basis` or `confidence_basis`
+    is a claim table whatever it is called. If one appears and is not
+    listed above, it has adopted half the contract and nobody has
+    checked the other half — which is precisely how the three
+    mechanisms this migration unifies came to differ in the first
+    place.
+    """
+    _require_schema()
+    created = set()
+    for path in _migration_files():
+        sql = path.read_text(encoding="utf-8")
+        for m in re.finditer(
+                r"CREATE TABLE IF NOT EXISTS (\w+)", sql, re.I):
+            created.add(m.group(1).lower())
+    bearing = {
+        t for t in created
+        if {"derivation_basis", "confidence_basis"} & set(_table_columns(t))
+    }
+    unlisted = sorted(bearing - {t.lower() for t in CLAIM_TABLES})
+    assert not unlisted, (
+        f"{unlisted} carry claim-contract columns but are not in "
+        f"CLAIM_TABLES, so nothing checks the rest of the contract "
+        f"against them")
