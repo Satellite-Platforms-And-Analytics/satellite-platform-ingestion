@@ -69,7 +69,12 @@ VSAT	-	claim	EDGAR confirms CIK 797721, SIC 4899, 9 10-Ks (full-universe scan 20
 IRDM	-	claim	EDGAR confirms CIK 1418819, SIC 4899, 10 10-Ks (full-universe scan 2026-10-19). Constellation operator with a long filing history, so it should give the deepest annual series of any filer in this seed.
 GSAT	-	claim	EDGAR confirms CIK 1366868, SIC 4899, 20 10-Ks (full-universe scan 2026-10-19). organizations has GLOB, which won its collision on name_native. Confirm by match.
 # ── Deliberately absent, with the reason ──
-# SPACEX    not a filer. Private, no 10-K, nothing in EDGAR to read.
+# SPACEX    WAS 'not a filer. Private, no 10-K, nothing in EDGAR to
+#           read.' That expired. Space Exploration Technologies Corp.
+#           filed Amendment No. 2 to Form S-1 (File No. 333-296070)
+#           on 2026-06-03 and a Rule 433 free writing prospectus,
+#           ticker SPCX on Nasdaq. Read verbatim from the filing on
+#           2026-12-22, not from a news report. Now a live row below.
 # ULA       not a filer, and org_aliases.tsv already refuses the name:
 #           GCAT models it as two JV parents and a factory.
 # MAXAR     taken private 2023. Historical filings exist; left out of
@@ -106,3 +111,32 @@ SIDU	-	claim	SURVEY 2026-12-21: CIK 1879726, SIC 4812, "Sidus Space Inc.". Reven
 TDY	-	claim	SURVEY 2026-12-21: CIK 1094285, SIC 3812, "TELEDYNE TECHNOLOGIES INC". Revenue 10 annual 2017-01-01..2025-12-28, latest $6,115,400,000; R&D only 4 annual (2023-2025) - they began tagging it recently, so the rd_spend series is short and that is the filer's choice, not a gap in this module. Supplies space imaging sensors and instruments (Teledyne e2v and others). Enterprise caveat as for Honeywell.
 VOYG	-	claim	SURVEY 2026-12-21: CIK 1788060, SIC 3760, "Voyager Technologies, Inc./TX". Revenue 3 annual 2023-2025, latest $166,419,000. rd_spend came from the FALLBACK TAG - ResearchAndDevelopmentExpense has facts but none annual, and ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost gave 3 annual, latest $19,000,000. First use of that fallback in this file, and the chain earning its keep (AD-120). Starlab space station and space infrastructure.
 YSS	-	claim	SURVEY 2026-12-21: CIK 2086587, SIC 3760, "York Space Systems Inc.". Revenue: the preferred tag HAS facts but all ten were rejected as `not fp=FY` - quarterlies only so far; the other three tags 404. Same for rd_spend. A 2026 first-time filer with no annual period yet. `claim` on membership - it manufactures satellite buses - with --apply skipping it until an annual fact exists.
+# ---------------------------------------------------------------
+# ADDED 2026-12-22. One row, and the reason it is `pending`.
+#
+# SpaceX built 10,802 of the 15,944 payloads this catalogue can
+# plot - 68% - and until June 2026 it filed nothing. It is now the
+# single most consequential filer this layer could hold.
+#
+# NO CIK IS WRITTEN HERE, and a CIK was available: the SEC archive
+# URL for the prospectus contains 1181412. This file's own header
+# forbids it - 'every CIK in this file would be one I typed from
+# memory ... identity comes from the source, never from a guess' -
+# and a CIK read off a URL path is exactly that. The document does
+# not state its own CIK; only the path does. --survey resolves the
+# ticker through EDGAR's company_tickers.json and confirms the name
+# and SIC from the submissions file, which is the only identity
+# this project accepts.
+#
+# Verbatim from the prospectus, 2026-12-22: registrant 'Space
+# Exploration Technologies Corp.', revenue 2025 $18.7B, growth 33%,
+# segment Adjusted EBITDA Space $0.7B / Connectivity $7.2B /
+# AI ($1.2B), all labelled non-GAAP.
+#
+# NOT recorded, and deliberately: the '$2,700 per kg' Falcon 9
+# figure now circulating. It is attributed to this S-1 by secondary
+# coverage; the primary document's verbatim text contains no launch
+# price at all. The figure appears only in a chart whose bar labels
+# were not assigned to vehicles, read through a summary. Three
+# inferences deep, sourced to a filing that does not say it.
+SPCX	-	pending	Filed Amendment No. 2 to Form S-1 (File No. 333-296070) on 2026-06-03; Rule 433 free writing prospectus read 2026-12-22, ticker SPCX on Nasdaq and Nasdaq Texas. Pending, not claim: nothing has resolved the ticker through EDGAR yet, and a first-time filer may have an S-1 and no 10-K, which is the form this ingester reads. --survey decides it.

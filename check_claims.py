@@ -220,25 +220,44 @@ def disagreements(conn) -> None:
 
 
 def worst_examples(conn) -> None:
-    for r in _rows(conn, """
-        SELECT c.subject_id, c.attribute,
-               string_agg(c.source || '=' || c.value_num::text, '  vs  '
-                          ORDER BY c.source) AS values,
-               (max(c.value_num) - min(c.value_num)) / min(c.value_num)
-                   AS spread
-          FROM claims c
-         WHERE c.value_num IS NOT NULL AND c.value_num > 0
-         GROUP BY 1, 2
-        HAVING count(DISTINCT c.source) > 1
-           AND count(DISTINCT c.value_num) > 1
-         ORDER BY spread DESC LIMIT 10
-    """):
-        print(f"    {r.subject_id:>7}  {r.attribute:<16} "
-              f"{str(r.values)[:52]:<54} x{r.spread:.2f}")
-    print("\n    A spread is not an error. Launch mass and dry mass are "
-          "different\n    quantities, and two catalogues can mean "
-          "different things by one\n    word — which is exactly what a "
-          "reader needs to see rather than\n    have resolved for them.")
+    """Ranked by ABSOLUTE difference, and split by kind.
+
+    The first version ordered by (max-min)/min and the resulting top
+    ten was eight GEO satellites whose inclinations differ by 0.07
+    degrees — 11.5x of nothing. The summary table above was fixed to
+    show absolute differences and this list was left on the ratio,
+    which is a half-fix: the headline a reader actually looks at kept
+    being ranked by the artifact.
+    """
+    for kind, op in (("STATIC — these are real conflicts", "NOT IN"),
+                     ("TIME-VARYING — expect differences; size is the "
+                      "question", "IN")):
+        varying = ", ".join(f"'{a}'" for a in sorted(TIME_VARYING))
+        rows = _rows(conn, f"""
+            SELECT subject_id, attribute,
+                   string_agg(source || '=' || value_num::text, '  vs  '
+                              ORDER BY source) AS values,
+                   max(value_num) - min(value_num) AS gap
+              FROM claims
+             WHERE value_num IS NOT NULL
+               AND attribute {op} ({varying})
+             GROUP BY 1, 2
+            HAVING count(DISTINCT source) > 1
+               AND count(DISTINCT value_num) > 1
+             ORDER BY gap DESC LIMIT 8
+        """)
+        print(f"\n    {kind}")
+        if not rows:
+            print("      (none)")
+            continue
+        for r in rows:
+            print(f"      {r.subject_id:>7}  {r.attribute:<16} "
+                  f"{str(r.values)[:46]:<48} gap {r.gap}")
+
+    print("\n    NORAD 100125-100128 are analyst-catalogue objects "
+          "(the 100000+\n    range). Four of them differing by "
+          "thousands of km of perigee in\n    the same way is a "
+          "pattern worth one look, not noise.")
 
 
 def vintage(conn) -> None:
