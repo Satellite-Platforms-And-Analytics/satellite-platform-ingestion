@@ -618,6 +618,91 @@ def test_space_sic_codes_exist_in_the_secs_own_list() -> None:
         "reviewer can check it against the list without a lookup")
 
 
+def _row(cik: str, metric: str, end: str, val: float = 1.0) -> dict:
+    return {"subject_id": cik, "subject_label": "A FILER (XX)",
+            "metric": metric, "value": val, "as_of_date": end,
+            "published_date": end, "source_url": "https://example.invalid",
+            "organization_code": None}
+
+
+def test_every_placeholder_in_the_batched_insert_has_a_parameter():
+    """The one check that catches a typo in a hand-built SQL template.
+
+    The VALUES rows are assembled from a format string, so a misspelt
+    bind name produces SQL that only fails at the database -- and the
+    database has been unreachable for two months, which is exactly when
+    a silent template bug would be written and not found. So: the set
+    of :placeholders in the SQL must equal the set of parameter keys,
+    both ways. No orphan parameters, no unbound placeholders."""
+    import re
+    from src.funding.sec_edgar import ROW_COLS, build_insert
+
+    rows = [_row("CIK0000000001", "revenue", "2024-12-31", 10.0),
+            _row("CIK0000000001", "revenue", "2025-12-31", 20.0),
+            _row("CIK0000000001", "revenue", "2023-12-31", 30.0)]
+    sql, params = build_insert(rows)
+
+    found = set(re.findall(r":([A-Za-z_][A-Za-z0-9_]*)", sql))
+    assert found == set(params), (
+        f"unbound placeholders: {sorted(found - set(params))}; "
+        f"orphan parameters: {sorted(set(params) - found)}")
+    assert len(params) == len(ROW_COLS) * len(rows)
+    assert sql.count("'enterprise'") == len(rows)
+    assert sql.count("'sec_edgar'") == len(rows)
+    assert sql.count("ON CONFLICT") == 1, "one statement, not three"
+    assert sql.rstrip().endswith("AS inserted"), "RETURNING must survive"
+    # SQLAlchemy must accept it as a single statement.
+    from sqlalchemy import text as sa_text
+    assert set(sa_text(sql).compile().params) == set(params)
+
+
+def test_a_batch_with_a_repeated_conflict_key_is_refused() -> None:
+    """ON CONFLICT DO UPDATE cannot affect one row twice in a single
+    statement -- Postgres raises and takes the transaction with it. A
+    duplicate here would mean annual_facts returned two facts for one
+    period end, which it is written not to do, so this is a contract
+    check on that function. It must fail in Python, where the message
+    can name the key, rather than at the database."""
+    import pytest as _pytest
+    from src.funding.sec_edgar import build_insert
+
+    dupe = [_row("CIK0000000001", "revenue", "2025-12-31", 1.0),
+            _row("CIK0000000001", "revenue", "2025-12-31", 2.0)]
+    with _pytest.raises(ValueError) as exc:
+        build_insert(dupe)
+    assert "2025-12-31" in str(exc.value)
+    assert "affect a row twice" in str(exc.value)
+
+    with _pytest.raises(ValueError):
+        build_insert([])
+
+    # The same period end under a DIFFERENT metric is not a duplicate:
+    # metric is part of the conflict key.
+    ok = [_row("CIK0000000001", "revenue", "2025-12-31"),
+          _row("CIK0000000001", "rd_spend", "2025-12-31")]
+    sql, params = build_insert(ok)
+    assert sql.count("('enterprise'") == 2
+
+
+def test_the_write_sends_one_statement_per_series_not_per_row() -> None:
+    """470 rows as 470 round trips inside one transaction is the shape
+    that has never completed: the single live attempt died on statement
+    1 of 295, cancelled by the server, against an instance that had
+    been flapping for weeks. Batching by filer+metric makes it 56
+    statements. This pins the property that made batching safe -- one
+    tag's annual series has one fact per period end, so a batch can
+    never repeat a conflict key."""
+    from src.funding.sec_edgar import build_insert
+
+    series = [_row("CIK0000936468", "revenue", f"{y}-12-31", y)
+              for y in range(2007, 2026)]
+    sql, params = build_insert(series)
+    assert len(series) == 19, "Boeing's revenue series length"
+    assert sql.count("('enterprise'") == 19
+    assert sql.count("INSERT INTO cost_claims") == 1
+    assert len(params) == 8 * 19
+
+
 def test_survey_shows_pending_rows_but_apply_refuses_them() -> None:
     """The two sets exist to differ, and `pending` is where they differ.
 

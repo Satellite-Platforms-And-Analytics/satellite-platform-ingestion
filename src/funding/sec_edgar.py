@@ -853,15 +853,34 @@ def survey(c: Client, use_cache: bool, limit: int) -> int:
     return 0
 
 
-INSERT = """
+#: One statement per filer+metric instead of one per fact.
+#:
+#: WHY, 2026-12-22. The write is 470 rows across 29 filers and it has
+#: never once succeeded. The single time it ran it died on statement 1
+#: of 295, cancelled by the server. 470 separate round trips inside one
+#: transaction is a bad shape against an instance that has been
+#: flapping for two months: at the ~1s per statement measured on
+#: 2026-11-13 it is eight minutes of open transaction, and no
+#: statement_timeout survives that.
+#:
+#: Batching by (filer, metric) is the natural unit: one tag's annual
+#: series, at most 19 rows, and **every row in it has a different
+#: period end**, so no batch can hit the same conflict row twice --
+#: which is the one thing `ON CONFLICT DO UPDATE` refuses outright
+#: ("command cannot affect row a second time"). `build_insert` asserts
+#: that rather than trusting it.
+#:
+#: 470 statements become 56. The transaction still covers all of it, so
+#: a failure anywhere still leaves nothing behind.
+INSERT_HEAD = """
 INSERT INTO cost_claims (
     subject_kind, subject_id, subject_label, metric, value, currency,
     as_of_date, published_date, method, derivation_basis,
     source, source_url, confidence, confidence_basis, organization_code)
-VALUES (
-    'enterprise', :subject_id, :subject_label, :metric, :value, 'USD',
-    :as_of_date, :published_date, 'published', NULL,
-    'sec_edgar', :source_url, NULL, NULL, :organization_code)
+VALUES
+"""
+
+INSERT_TAIL = """
 ON CONFLICT (subject_kind, subject_id, metric, source, as_of_date)
 DO UPDATE SET
     value          = EXCLUDED.value,
@@ -872,6 +891,50 @@ DO UPDATE SET
     last_seen_at   = NOW()
 RETURNING (xmax = 0) AS inserted
 """
+
+#: Column order inside each VALUES row, for the per-row bind names.
+ROW_COLS = ("subject_id", "subject_label", "metric", "value",
+            "as_of_date", "published_date", "source_url",
+            "organization_code")
+
+
+def build_insert(rows: list) -> "tuple[str, dict]":
+    """-> (SQL, params) for a multi-row upsert of one filer+metric.
+
+    Each row is a dict with ROW_COLS. The literals that are the same
+    for every row this module writes -- subject_kind, currency, method,
+    derivation_basis, source, confidence -- stay literals in the SQL
+    rather than becoming 470 identical bind parameters.
+
+    REFUSES A BATCH WITH A REPEATED CONFLICT KEY. `ON CONFLICT DO
+    UPDATE` cannot affect one row twice in a single statement; it
+    raises, and the whole transaction with it. The key here is
+    (subject_id, metric, as_of_date) because subject_kind and source
+    are fixed, and a duplicate would mean `annual_facts` returned two
+    facts for one period end, which it is written not to do. So this
+    is a contract check on that function, not a defence against data.
+    """
+    if not rows:
+        raise ValueError("build_insert called with no rows")
+    keys = [(r["subject_id"], r["metric"], r["as_of_date"]) for r in rows]
+    if len(set(keys)) != len(keys):
+        dupes = sorted({k for k in keys if keys.count(k) > 1})
+        raise ValueError(
+            f"repeated conflict key in one batch: {dupes}. ON CONFLICT "
+            f"DO UPDATE cannot affect a row twice, and annual_facts is "
+            f"written to return one fact per period end.")
+    chunks, params = [], {}
+    for i, r in enumerate(rows):
+        names = {c: f"{c}_{i}" for c in ROW_COLS}
+        chunks.append(
+            "    ('enterprise', :{subject_id}, :{subject_label}, "
+            ":{metric}, :{value}, 'USD', :{as_of_date}, "
+            ":{published_date}, 'published', NULL, 'sec_edgar', "
+            ":{source_url}, NULL, NULL, :{organization_code})".format(
+                **names))
+        for c in ROW_COLS:
+            params[names[c]] = r[c]
+    return INSERT_HEAD + ",\n".join(chunks) + INSERT_TAIL, params
 
 
 #: The scrubbed one-line driver message. DEFINED IN src.db.writer so
@@ -1011,6 +1074,9 @@ def _write(c: Client, ctx, live: list, ciks: dict, use_cache: bool,
     that apply() can wrap the whole write in one except clause without
     wrapping the seed checks and the survey-reading refusals too."""
     inserted = updated = 0
+    #: How many INSERT statements the write actually sent. One per
+    #: filer+metric, not one per row -- see INSERT_HEAD.
+    statements = 0
     #: (headline, trail) per filer/metric pair, so the count means pairs
     #: and the detail stays whole. A truncated diagnostic is one you
     #: have to run again.
@@ -1059,33 +1125,57 @@ def _write(c: Client, ctx, live: list, ciks: dict, use_cache: bool,
                         f"{tk}/{metric}: newest fact in the whole chain is "
                         f"{s['stale_days']}d old ({s['tag']}, ends "
                         f"{s['facts'][-1]['end']})")
-                for f in s["facts"]:
-                    if dry_run:
-                        inserted += 1
-                        continue
-                    was_new = conn.execute(text(INSERT), {
-                        # The CIK is the subject id. Zero-padded so it
-                        # sorts and joins as EDGAR writes it.
-                        "subject_id": f"CIK{cik:010d}",
-                        "subject_label": f"{name} ({tk})"[:300],
-                        "metric": metric,
-                        "value": float(f["val"]),
-                        "as_of_date": _d(f["end"]),
-                        # When the number was FIRST stated, not when it
-                        # was last repeated. See annual_facts().
-                        "published_date": (_d(f.get("first_said"))
-                                           or _d(f["filed"])
-                                           or _d(f["end"])),
-                        "source_url": src,
-                        "organization_code": code,
-                    }).scalar_one()
-                    inserted += was_new
-                    updated += not was_new
+                batch = [{
+                    # The CIK is the subject id. Zero-padded so it
+                    # sorts and joins as EDGAR writes it.
+                    "subject_id": f"CIK{cik:010d}",
+                    "subject_label": f"{name} ({tk})"[:300],
+                    "metric": metric,
+                    "value": float(f["val"]),
+                    "as_of_date": _d(f["end"]),
+                    # When the number was FIRST stated, not when it was
+                    # last repeated. See annual_facts().
+                    "published_date": (_d(f.get("first_said"))
+                                       or _d(f["filed"])
+                                       or _d(f["end"])),
+                    "source_url": src,
+                    "organization_code": code,
+                } for f in s["facts"]]
+                if dry_run:
+                    # Count the statements a real run would send, so the
+                    # number is measured rather than bounded.
+                    build_insert(batch)      # same contract check
+                    inserted += len(batch)
+                    statements += 1
+                    continue
+                sql, params = build_insert(batch)
+                got = [r[0] for r in conn.execute(text(sql), params)]
+                if len(got) != len(batch):
+                    # Every row of an ON CONFLICT DO UPDATE is affected,
+                    # so RETURNING yields one row per row sent. A
+                    # mismatch means the statement did something other
+                    # than what this code believes, and counting it
+                    # anyway would report a total nobody measured
+                    # (AD-110).
+                    raise RuntimeError(
+                        f"{tk}/{metric}: sent {len(batch)} rows and the "
+                        f"database returned {len(got)}. Not counted; "
+                        f"the transaction is rolled back.")
+                inserted += sum(1 for new in got if new)
+                updated += sum(1 for new in got if not new)
+                statements += 1
 
     print(f"\n  filers written    : {len(live)}")
     print(f"  requests used     : {c.n}")
     print(f"  claims inserted   : {inserted}")
     print(f"  claims updated    : {updated}")
+    if dry_run:
+        print(f"  statements        : {statements} would be sent, one per "
+              f"filer+metric,\n                      not {inserted} one "
+              f"per row")
+    else:
+        print(f"  statements sent   : {statements} for "
+              f"{inserted + updated} rows")
     print(f"  linked to an org  : "
           f"{sum(1 for _t, _o, d_ in live if d_ == 'match')} of {len(live)} "
           f"filers (the rest are 'claim' — real money, no org row)")
