@@ -608,3 +608,43 @@ def test_no_claim_table_hides_outside_the_list():
         f"{unlisted} carry claim-contract columns but are not in "
         f"CLAIM_TABLES, so nothing checks the rest of the contract "
         f"against them")
+
+
+def test_a_constraint_on_a_populated_table_backfills_first():
+    """
+    028 shipped, was pushed, and failed on the real database:
+
+        check constraint "attr_confidence" ... is violated by some row
+
+    It had been verified against a test cluster whose one
+    satellite_attribution row had source_confidence NULL — and a rule
+    about "a confidence without a basis" cannot fire on a NULL. The
+    check was proved against data incapable of breaking it, which is
+    the same family as AD-126, where a guard was satisfied in a
+    function that could not exercise it.
+
+    seed_gcat has written GCAT_CONFIDENCE = 0.95 on every claim since
+    September. Adding the rule without filling the new column first
+    could only fail.
+
+    This asserts the backfill is still there and still runs BEFORE the
+    constraint, because the obvious tidy-up — deleting an UPDATE that
+    looks like a one-off — would make the migration unrunnable against
+    any database that has not already had it applied.
+    """
+    _require_schema()
+    path = [p for p in _migration_files()
+            if p.name.startswith("028_")]
+    assert path, "028 is missing"
+    sql = path[0].read_text(encoding="utf-8")
+
+    update_at = sql.find("UPDATE satellite_attribution SET confidence_basis")
+    constraint_at = sql.find("ADD CONSTRAINT attr_confidence")
+    assert update_at != -1, (
+        "028 adds a confidence rule to a populated table and no longer "
+        "backfills confidence_basis — it will fail on any database "
+        "where seed_gcat has run")
+    assert constraint_at != -1
+    assert update_at < constraint_at, (
+        "the backfill must run before the constraint, or the migration "
+        "aborts on its own data")

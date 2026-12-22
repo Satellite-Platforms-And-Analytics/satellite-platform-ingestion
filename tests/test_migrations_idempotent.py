@@ -124,6 +124,36 @@ def _migrations():
     return files
 
 
+#: A backfill that cannot run twice, because running it once makes its
+#: own WHERE clause false.
+#:
+#: Added 2026-12-22, when 028 had to fill `confidence_basis` on rows
+#: seed_gcat had been writing since September before it could add the
+#: rule requiring it. Every contract column added to a populated table
+#: needs exactly this shape, so there will be more.
+#:
+#: DELIBERATELY NARROW. It matches only `SET <col> = ... WHERE ...
+#: <the same col> IS NULL`. After that statement, no row satisfies the
+#: WHERE, so a second application affects nothing — that is provable
+#: from the statement itself rather than from a promise in a comment.
+#: An UPDATE that sets one column and tests a different one is NOT
+#: matched, because its repeatability depends on data this checker
+#: cannot see.
+_BACKFILL = re.compile(
+    r"UPDATE\s+\w+\s+SET\s+(\w+)\s*=(?P<rest>.*)", re.I | re.S)
+
+
+def _is_self_falsifying_backfill(one: str) -> bool:
+    m = _BACKFILL.match(one)
+    if not m:
+        return False
+    col, rest = m.group(1), m.group("rest")
+    where = rest.upper().split(" WHERE ", 1)
+    if len(where) != 2:
+        return False
+    return f"{col.upper()} IS NULL" in where[1]
+
+
 def _offenders(path, split) -> list:
     """Statements in one file that a second application would break on."""
     dropped, bad = set(), []
@@ -203,6 +233,8 @@ def _offenders(path, split) -> list:
             continue
         if "ON CONFLICT" in one.upper() or "IF NOT EXISTS" in one.upper():
             continue
+        if _is_self_falsifying_backfill(one):
+            continue
         bad.append(one[:120])
     return bad
 
@@ -240,3 +272,28 @@ def test_every_create_policy_is_preceded_by_its_drop():
                     f'{path.name}: CREATE POLICY "{m.group(1)}" on '
                     f'{m.group(2)} has no DROP POLICY IF EXISTS before it. '
                     f'CREATE POLICY has no IF NOT EXISTS form.')
+
+
+def test_the_backfill_exemption_is_narrow():
+    """The exemption added for 028's backfills must not become a hole.
+
+    Only an UPDATE whose WHERE requires the very column it sets to be
+    NULL is exempt, because that statement provably matches nothing on
+    a second run. Anything else stays flagged.
+    """
+    ok = ("UPDATE satellite_attribution SET confidence_basis = 'x' "
+          "WHERE source = 'gcat' AND confidence_basis IS NULL")
+    assert _is_self_falsifying_backfill(ok)
+
+    # Sets one column, tests another: repeatability depends on data.
+    nope = ("UPDATE satellite_attribution SET confidence_basis = 'x' "
+            "WHERE source_confidence IS NULL")
+    assert not _is_self_falsifying_backfill(nope)
+
+    # No WHERE at all: runs again every time.
+    assert not _is_self_falsifying_backfill(
+        "UPDATE satellite_specs SET method = 'published'")
+
+    # A plain UPDATE with an unrelated predicate.
+    assert not _is_self_falsifying_backfill(
+        "UPDATE satellites SET status = 'DECAYED' WHERE norad_id = 1")
