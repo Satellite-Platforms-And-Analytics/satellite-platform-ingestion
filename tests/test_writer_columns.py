@@ -405,18 +405,19 @@ _RESOLVED = re.compile(
 
 #: Columns the view names GCAT as preferred source for, which the GCAT
 #: seeder cannot supply. NOT a silencer: each is asserted to be a real
-#: column, and the reason is recorded here rather than in a commit nobody
-#: will read.
+#: column AND to still be one the view prefers gcat for, so a stale
+#: entry fails the test rather than sitting here forever.
 #:
-#: orbit_class - GCAT's OpOrbit is geometry (LEO/S, LLEO/I, GEO/ID) and
-#: seed_gcat.py maps it to orbit_type deliberately, because SATCAT's
-#: ORBIT_TYPE is a disposition and not geometry. Deriving a CLASS from
-#: it means deciding whether 'LLEO' is 'LEO', which is a mapping nobody
-#: has written down, so inventing one here would be AD-115. UCS carries
-#: "Class of Orbit" explicitly and is the real source. 025's preference
-#: order for this one column is therefore wrong and should be flipped by
-#: a later migration - recorded, not silently tolerated.
-GCAT_CANNOT_SUPPLY = {"orbit_class"}
+#: EMPTY, AND THAT IS THE POINT. It held orbit_class for about an hour.
+#: GCAT's OpOrbit is geometry (LEO/S, LLEO/I, GEO/ID) and seed_gcat.py
+#: maps it to orbit_type deliberately, because SATCAT's ORBIT_TYPE is a
+#: disposition and not geometry; deriving a CLASS means deciding whether
+#: 'LLEO' is 'LEO', a mapping nobody has written down, so inventing one
+#: would be AD-115. UCS carries "Class of Orbit" explicitly, so 026
+#: flipped the preference and the staleness assertion below then
+#: demanded this entry be removed. A documented exception that the test
+#: itself evicts once it is fixed is the only kind worth having.
+GCAT_CANNOT_SUPPLY: set = set()
 
 
 def test_every_column_the_view_resolves_from_gcat_is_actually_written():
@@ -437,12 +438,26 @@ def test_every_column_the_view_resolves_from_gcat_is_actually_written():
     it fires for the next one too.
     """
     _require_schema()
-    relied_on = set()
+
+    # THE LAST DEFINITION WINS, NOT THE UNION OF ALL OF THEM.
+    #
+    # The first version of this unioned every migration's resolutions
+    # together. 026 CREATE OR REPLACEs the view to flip one preference,
+    # so 025's superseded text still named gcat as preferred for
+    # orbit_class and the staleness assertion below could never fire -
+    # the guard was holding its own exception list immortal. Same shape
+    # as _primary_key, where a later ADD PRIMARY KEY wins over an
+    # earlier one, and the same shape as the bug this whole test exists
+    # to catch: reading a definition that is no longer in force.
+    relied_on = None
     for path in _migration_files():
-        for col, src, delim in _RESOLVED.findall(
-                path.read_text(encoding="utf-8")):
-            if src.lower() == "gcat" and delim.strip().upper() in (",", "AS"):
-                relied_on.add(col)
+        sql = path.read_text(encoding="utf-8")
+        if not re.search(r"VIEW\s+satellite_specs_resolved", sql, re.I):
+            continue
+        relied_on = {
+            col for col, src, delim in _RESOLVED.findall(sql)
+            if src.lower() == "gcat" and delim.strip().upper() in (",", "AS")
+        }
     assert relied_on, "no gcat-preferred columns found - did the view move?"
 
     from src.catalog import seed_gcat_specs as g
@@ -460,6 +475,9 @@ def test_every_column_the_view_resolves_from_gcat_is_actually_written():
     # The exception list cannot hide a typo or a column that no longer
     # exists: every name in it has to be real, and has to still be one
     # the view actually prefers gcat for.
+    # Vacuous while GCAT_CANNOT_SUPPLY is empty, which is the desired
+    # state. They exist so that the moment someone adds an entry, it has
+    # to be a real column and a real current preference.
     real = set(_table_columns("satellite_specs"))
     assert GCAT_CANNOT_SUPPLY <= real, (
         f"GCAT_CANNOT_SUPPLY names non-columns: "

@@ -173,8 +173,18 @@ def top_builders(conn) -> None:
          GROUP BY 1 ORDER BY 2 DESC LIMIT 12
     """):
         print(f"    {str(r.contractor)[:34]:<36} {r.n:>7,}")
-    print("    These are GCAT OrgCodes. Joining them to `organizations`"
-          "\n    is the next piece of work, and is not done.")
+    print("\n    These are resolved company names, not OrgCodes - the "
+          "raw code is in\n    contractor_code. Two things measured "
+          "2026-12-22 and worth knowing:")
+    print("    - GCAT's Manufacturer can be a COUNTRY code (PL is Poland, "
+          "Type CY).\n      Of 27,295 tagged payloads, exactly 1 is a "
+          "country. Checked, not feared.")
+    print("    - orgs.tsv has a Parent column, but rolling up to it is "
+          "the WRONG move:\n      only 6,358 of 27,295 have a parent, "
+          "and the top ones are historical\n      Soviet bureaus and "
+          "'Lockheed Aircraft Corporation'. It is a lineage\n      "
+          "pointer, not current corporate ownership. Facility-level "
+          "names stay.")
 
 
 def main() -> int:
