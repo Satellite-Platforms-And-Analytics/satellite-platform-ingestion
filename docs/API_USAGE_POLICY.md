@@ -212,6 +212,49 @@ check with it.
 **Status: low risk.** One request per day at most, to a file that
 changes monthly.
 
+### A second GCAT file, added 2026-12-22
+
+`https://planet4589.org/space/gcat/tsv/cat/satcat.tsv` — the **main
+object catalog**, read by `src/catalog/seed_gcat_specs.py`.
+
+Everything above applies unchanged: same licence, same monthly cadence,
+same attribution condition, same ceiling. The cache lives at
+`data/cache/gcat/satcat.tsv` and the fetch goes through
+`seed_satcat.fetch_decision`, so the rate claim in the User-Agent is one
+the code actually enforces.
+
+**Why a second file at all.** `derived/currentcat.tsv` is the
+orbital-elements view: 23 columns, no physical data. `cat/satcat.tsv`
+carries `Mass`, `DryMass`, `TotMass`, `Length`, `Diameter`, `Span`,
+`Shape` and `Manufacturer`, each measurement with its own quality flag.
+For three months this project recorded UCS as the only source of
+per-object mass and size, and built migration 024 on that. The
+assumption survived because the file on disk was the wrong file.
+
+**It has no power field**, checked against GCAT's own object and payload
+column pages rather than assumed. UCS remains the only source of power
+and remains manual-only, below.
+
+**The column-drift warning above applies with more force here**, because
+this parser reads twenty-one fields rather than a handful. It reads them
+**by name** off the header and refuses the run outright if one of
+`Satcat`, `Mass`, `Span` or `Manufacturer` is absent — the stronger form
+of the check the note asks for, since a renamed column stops the run
+instead of shifting every value one place left. Rows whose field count
+does not match the header are **counted and reported**, and a file where
+more rows are skipped than kept is treated as a format change and
+refused.
+
+**Two judgements worth knowing about**, both printed by `--survey`
+rather than hidden:
+
+- GCAT writes a literal `0` in `Mass` for debris and components. Its
+  documentation does not say whether that means zero or unknown. This
+  stores it as **unknown**, because a 0 kg object is not a measurement
+  and 024 CHECKs mass is positive. The count is reported every run.
+- `as_of_date` is read from the file's own `# Updated ...` line, never
+  from today's clock. An undated file is refused rather than stamped.
+
 ---
 
 ## NASA TechPort via api.nasa.gov — keyed, metered, cached

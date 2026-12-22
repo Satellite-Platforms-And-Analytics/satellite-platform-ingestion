@@ -693,6 +693,88 @@ def record_attribution_claims(
                         count_affected=True)
 
 
+#: Columns written by upsert_satellite_specs, in order. `norad_id`
+#: first because it is the conflict target; `as_of_date` is here and
+#: NOT NULL in 024 because a UCS row without its vintage is a 2023
+#: number that will be read as current.
+#: The key, and the reason it is two columns (025).
+#:
+#: 024 keyed this table on norad_id alone, believing UCS was the only
+#: source of per-object physical data. GCAT's main catalog carries mass,
+#: dimensions and the builder, is monthly rather than frozen at
+#: 2023-05-01, and has no power field at all - so the two sources are
+#: complementary and a single-row key would have had one quietly
+#: overwrite the other, the loser being whichever ran second.
+_SPEC_KEY = ("norad_id", "data_source")
+
+_SPEC_COLUMNS = (
+    "norad_id", "cospar_id", "ucs_name",
+    "operator", "operator_country", "contractor", "contractor_country",
+    "contractor_code",
+    "users", "purpose", "detailed_purpose",
+    "launch_mass_kg", "dry_mass_kg", "tot_mass_kg", "power_watts",
+    "expected_lifetime_yr",
+    "length_m", "diameter_m", "span_m", "shape", "bus", "motor",
+    # GCAT's quality flags, raw and per field. '?' is the one value its
+    # documentation defines (an estimate good to about 20 percent); the
+    # rest are reported by --survey rather than invented here.
+    "launch_mass_flag", "dry_mass_flag", "tot_mass_flag",
+    "length_flag", "diameter_flag", "span_flag",
+    "launch_date", "launch_site", "launch_vehicle",
+    "orbit_class", "orbit_type",
+    "data_source", "as_of_date", "source_file",
+)
+
+_UPSERT_SPECS_SQL = """
+INSERT INTO satellite_specs ({cols}) VALUES %s
+ON CONFLICT ({key}) DO UPDATE SET
+    {sets},
+    last_seen_at = now()
+""".format(
+    cols=", ".join(_SPEC_COLUMNS),
+    key=", ".join(_SPEC_KEY),
+    sets=",\n    ".join(
+        f"{c} = EXCLUDED.{c}" for c in _SPEC_COLUMNS if c not in _SPEC_KEY),
+)
+
+
+def upsert_satellite_specs(rows: Iterable[Mapping[str, Any]]) -> int:
+    """
+    Write per-object physical specifications, one row per source,
+    onto satellites that already exist.
+
+    Returns rows submitted. The foreign key in 024 means a row for an
+    object this catalogue does not carry raises rather than inserting a
+    phantom satellite — the caller is expected to filter to known
+    norad_ids first and REPORT the gap, exactly as
+    upsert_satellite_attribution's docstring argues. UCS is a 2023
+    snapshot and this catalogue is current, so a miss is ordinary and
+    worth counting, not an error to swallow.
+
+    Every row must carry `as_of_date`. 024 makes the column NOT NULL and
+    this rejects the row before the database does, so the message names
+    the satellite rather than the constraint.
+    """
+    prepared = []
+    for r in rows:
+        if r.get("norad_id") is None:
+            raise ValueError(f"spec row missing norad_id: {r}")
+        if not r.get("as_of_date"):
+            raise ValueError(
+                f"spec row for norad {r['norad_id']} has no as_of_date. "
+                f"The UCS database is a fixed snapshot and a row without "
+                f"its vintage will be read as current — see 024.")
+        if not r.get("data_source"):
+            raise ValueError(
+                f"spec row for norad {r['norad_id']} has no data_source "
+                f"(004_catalog_provenance.sql).")
+        prepared.append(tuple(r.get(c) for c in _SPEC_COLUMNS))
+
+    if not prepared:
+        return 0
+    return _bulk_upsert(_UPSERT_SPECS_SQL, prepared)
+
+
 def upsert_satellite_attribution(
         rows: Iterable[Mapping[str, Any]],
         fill_only: "Iterable[str]" = ()) -> int:

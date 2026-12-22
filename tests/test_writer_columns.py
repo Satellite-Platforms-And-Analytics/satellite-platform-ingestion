@@ -271,3 +271,117 @@ def test_gcat_fill_only_names_real_columns():
     unknown = set(seed_gcat.FILL_ONLY) - set(w._ATTRIBUTION_DESCRIPTIVE)
     assert not unknown, (
         f"seed_gcat.FILL_ONLY names non-columns: {sorted(unknown)}")
+
+
+# ---------------------------------------------------------------------
+# satellite_specs (024, re-keyed by 025)
+# ---------------------------------------------------------------------
+
+_ADD_PK = re.compile(
+    r"ALTER\s+TABLE\s+(?:ONLY\s+)?(\w+)\s+ADD\s+PRIMARY\s+KEY\s*\(([^)]*)\)",
+    re.I | re.S)
+
+
+def _primary_key(table: str) -> tuple:
+    """
+    The table's primary key AS THE MIGRATIONS LEAVE IT, which is not
+    always where it started.
+
+    024 created satellite_specs keyed on norad_id alone. 025 re-keys it
+    on (norad_id, data_source) because GCAT and UCS describe the same
+    object with different fields, so one row per object meant one source
+    silently overwriting the other. Reading only the CREATE TABLE would
+    therefore report a key the database has not had since 025, which is
+    the same blind spot _table_columns' docstring describes one level
+    up: a guard that fires on correct code gets disabled.
+    """
+    _require_schema()
+    key = None
+    for path in _migration_files():
+        sql = "\n".join(l for l in path.read_text(encoding="utf-8").splitlines()
+                        if not l.strip().startswith("--"))
+        for stmt in re.split(r";", sql):
+            # A later ADD PRIMARY KEY wins over an earlier one.
+            for t, cols in _ADD_PK.findall(stmt):
+                if t.lower() == table.lower():
+                    key = tuple(c.strip() for c in cols.split(","))
+            if key is None:
+                m = re.search(
+                    rf"CREATE TABLE IF NOT EXISTS {table}\s*\((.*)",
+                    stmt, re.S | re.I)
+                if m:
+                    for line in m.group(1).splitlines():
+                        line = line.split("--")[0].strip()
+                        if re.search(r"\bPRIMARY\s+KEY\b", line, re.I):
+                            inline = re.match(r"([a-z_][a-z0-9_]*)\s", line, re.I)
+                            if inline:
+                                key = (inline.group(1),)
+                            break
+    assert key, f"no primary key found for {table}"
+    return key
+
+
+def test_spec_upsert_key_matches_the_schema_primary_key():
+    """
+    ON CONFLICT must name the real unique constraint or Postgres rejects
+    the statement outright -- but only at write time, against a live
+    database, which on this project has meant discovering it after a
+    migration has already been applied and pushed.
+
+    This is the guard AD-128 asks for: scoped to the repository rather
+    than to the file where the lesson was learned, so it fires for the
+    next writer too, without anyone remembering it exists.
+    """
+    assert writer._SPEC_KEY == _primary_key("satellite_specs"), (
+        f"writer._SPEC_KEY is {writer._SPEC_KEY} but the migrations leave "
+        f"satellite_specs keyed on {_primary_key('satellite_specs')}")
+
+
+def test_spec_upsert_does_not_update_its_own_key():
+    """
+    A key column in the SET list is not an error, it is a tell: it means
+    the list was built without reference to the key, and the next person
+    to change the key will not think to change the list.
+    """
+    for col in writer._SPEC_KEY:
+        assert f"{col} = EXCLUDED.{col}" not in writer._UPSERT_SPECS_SQL, (
+            f"{col} is part of the conflict key and must not be in SET")
+
+
+def test_spec_columns_exist_in_the_schema():
+    """
+    execute_values positions by tuple order, so a column the table does
+    not have shifts every value after it into the wrong column -- and
+    with ON CONFLICT DO UPDATE that corrupts rows silently.
+    """
+    real = set(_table_columns("satellite_specs"))
+    unknown = [c for c in writer._SPEC_COLUMNS if c not in real]
+    assert not unknown, (
+        f"_SPEC_COLUMNS names columns satellite_specs does not have: "
+        f"{unknown}")
+
+
+def test_every_gcat_and_ucs_field_has_somewhere_to_land():
+    """
+    The fields each source actually carries, asserted against the
+    writer's column list rather than against a comment.
+
+    GCAT's physical data (checked 2026-12-22 against its own column
+    documentation) and UCS's power are the whole reason 024 and 025
+    exist. If a column list loses one of them, the seeder keeps running
+    and the axis quietly goes missing from the chart.
+    """
+    needed = {
+        # GCAT satcat: mass, dimensions, builder -- and the quality flags
+        # without which an estimate plots as a measurement.
+        "launch_mass_kg", "dry_mass_kg", "tot_mass_kg",
+        "length_m", "diameter_m", "span_m", "shape",
+        "contractor_code", "bus", "motor",
+        "launch_mass_flag", "span_flag",
+        # UCS: the only source of power that has been found.
+        "power_watts", "users", "purpose",
+        # provenance, per 025
+        "data_source", "as_of_date",
+    }
+    missing = needed - set(writer._SPEC_COLUMNS)
+    assert not missing, f"_SPEC_COLUMNS is missing {sorted(missing)}"
