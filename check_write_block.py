@@ -156,6 +156,25 @@ def inherited_settings(conn) -> dict:
     return out
 
 
+def _expected_rows() -> int:
+    """How many rows --apply would write, from what is already written.
+
+    Read from cost_claims rather than hardcoded: the October version of
+    this file said "at 295 rows", which was true in October and silently
+    false by December, when it became 470. A projection carrying a
+    stale constant is AD-110's shape -- a number with no denominator
+    anyone can check.
+    """
+    try:
+        with get_engine().connect() as c:
+            n = c.execute(text(
+                "SELECT count(*) FROM cost_claims "
+                "WHERE source = 'sec_edgar'")).scalar_one()
+        return int(n) or 470
+    except Exception:                                        # noqa: BLE001
+        return 470
+
+
 def _throughput(conn) -> None:
     """Ten single-row inserts, then one ten-row insert. Rolled back.
 
@@ -187,10 +206,14 @@ def _throughput(conn) -> None:
     print(f"    10 rows, one statement      : {batched:>8.0f} ms "
           f"({batched / 10:.0f} ms/row)")
     if one_by_one > 0:
+        # Scaled to the write this module actually sends. 295 was the
+        # row count in October; it is 470 now, and a hardcoded
+        # multiplier is a number that goes stale without saying so.
+        rows = _expected_rows()
         print(f"    batching is {one_by_one / max(batched, 1):.1f}x faster "
-              f"here. At 295 rows that is\n    "
-              f"{one_by_one * 29.5 / 1000:.0f}s one-by-one versus "
-              f"{batched * 29.5 / 1000:.0f}s batched.")
+              f"here. At {rows} rows that is\n    "
+              f"{one_by_one * rows / 10 / 1000:.0f}s one-by-one versus "
+              f"{batched * rows / 10 / 1000:.0f}s batched.")
     print("    Rolling back both.")
 
 
